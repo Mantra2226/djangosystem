@@ -1,4 +1,4 @@
-# Glass Putty Manufacturing Command Center (ERP / MES / WMS)
+# Manufacturing Command Center (ERP / MES / WMS)
 
 An enterprise-grade manufacturing execution and resource planning system engineered for industrial glass putty production, built on **Django 5.2**, **Django Unfold**, **PostgreSQL / SQLite**, **Django REST Framework (DRF)**, **ReportLab**, and **OpenPyXL**.
 
@@ -95,7 +95,7 @@ graph TD
 
 ### 4. Two-Stage Manufacturing & Packaging Order Coupling
 - **Stage 1 (Bulk Intermediate Compounding):** Executes formulation of bulk intermediate putty base (e.g. Calcium Carbonate, Linseed Oil, Synthetic Resins).
-- **Stage 2 (Packaging & Canning):** Compounds bulk paste into commercial SKUs (e.g. 500g, 1kg, 25kg tins) with packaging containers, lids, and labels.
+- **Stage 2 (Packaging & Canning):** Compounds bulk product into commercial SKUs (e.g. 500g, 1kg, 25kg tins) with packaging containers, lids, and labels.
 - **Sequence Lock Guardrail:** Work Order validation strictly prevents packaging runs from starting before their parent bulk run reaches `COMPLETED` status.
 - **Dynamic Yield Propagation:** Updates packaging material lines to match actual bulk output from the parent run.
 

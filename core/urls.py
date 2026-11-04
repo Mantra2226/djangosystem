@@ -1,4 +1,5 @@
 from django.urls import include, path
+from django.contrib.auth import views as auth_views
 from django.views.generic import RedirectView
 from rest_framework.routers import DefaultRouter
 from core import views
@@ -11,8 +12,13 @@ router.register(r'sales/credit-notes', views.CreditNoteViewSet, basename='credit
 router.register(r'sales/customers', views.CustomerViewSet, basename='sales-customer')
 
 urlpatterns = [
-    path('', RedirectView.as_view(url='login/')),
-    path('login/', views.login, name='login'),
+    path("", views.home, name="home"),
+    path(
+        "login/",
+        auth_views.LoginView.as_view(template_name="registration/login.html"),
+        name="login",
+    ),
+    path("logout/", auth_views.LogoutView.as_view(), name="logout"),
     path('index/', views.index, name='index'),
     path('supplier_form/', views.supplier_form, name='supplier_form'),
     path('customer_form/', views.customer_form, name='customer_form'),  
@@ -29,7 +35,7 @@ urlpatterns = [
     path('analytics/export/shopfloor/', views.export_shopfloor_analytics_excel, name='export_shopfloor_analytics_excel'),
 
     # Backward-compatible URL aliases
-    path('home/', views.index, name='home'),
+    path('home/', views.home, name='home_alias'),
     path('home.html', views.index, name='home.html'),
     path('base/', views.index, name='base'),
     path('raw_material_form/', views.product_form, name='raw_material_form'),

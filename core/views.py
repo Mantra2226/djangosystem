@@ -1,4 +1,5 @@
 from django.shortcuts import render, redirect
+from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.http import JsonResponse, HttpResponse
 from django.core.exceptions import ValidationError
@@ -12,22 +13,13 @@ from .models import (
     CreditNote, CreditNoteLine, SalesInvoiceLine, SalesInvoicePayments
 )
 
-def index(request):
-    if not request.user.is_authenticated:
-        return render(request, 'core/login.html')
-    return render(request, 'core/index.html')
+@login_required
+def home(request):
+    return render(request, "core/home.html")
 
-def login(request):
-    if request.method == 'POST':
-        username = request.POST.get('username')
-        password = request.POST.get('password')
-        if username == 'admin' and password == 'password':
-            messages.success(request, 'Login successful!')
-            return render(request, 'core/home.html')
-        else:
-            messages.error(request, 'Invalid credentials')
-            return redirect('index')
-    return render(request, 'core/login.html')
+@login_required
+def index(request):
+    return render(request, 'core/index.html')
 
 def supplier_form(request):
     if request.method == 'POST':
@@ -1222,4 +1214,4 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
 
 
-
+
