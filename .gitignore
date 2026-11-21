@@ -4,11 +4,15 @@ env/
 venv/
 
 # Database
-db.sqlite3
+db.sqlite3*
+backup_*.json
+
+# Environment files
+.env
+*.env
 
 # Python cache
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-*.env
