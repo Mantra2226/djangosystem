@@ -371,22 +371,22 @@ class SalesBillingAPITests(APITestCase):
     # -------------------------------------------------------------------------
     def test_unauthenticated_request_rejected(self):
         """
-        Unauthenticated GET/POST requests return HTTP 401 Unauthorized.
+        Unauthenticated GET/POST requests return HTTP 403 Forbidden (SessionAuthentication).
         """
         self.client.force_authenticate(user=None)
         self.client.logout()
 
         resp1 = self.client.get('/api/sales/orders/')
-        self.assertEqual(resp1.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp1.status_code, status.HTTP_403_FORBIDDEN)
 
         resp2 = self.client.post('/api/sales/orders/', data={}, format='json')
-        self.assertEqual(resp2.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp2.status_code, status.HTTP_403_FORBIDDEN)
 
         resp3 = self.client.get('/api/sales/invoices/')
-        self.assertEqual(resp3.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp3.status_code, status.HTTP_403_FORBIDDEN)
 
         resp4 = self.client.post('/api/sales/invoices/1/record-payment/', data={}, format='json')
-        self.assertEqual(resp4.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(resp4.status_code, status.HTTP_403_FORBIDDEN)
 
     # -------------------------------------------------------------------------
     # TEST 10: Shop-Floor Operator cannot confirm order or record payment

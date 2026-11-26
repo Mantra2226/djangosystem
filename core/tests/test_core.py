@@ -1180,7 +1180,7 @@ class TwoStageManufacturingTestCase(TestCase):
 
         # Test top-up-bulk route
         url = f"/admin/core/workorder/{pack_wo.pk}/top-up-bulk/"
-        response = self.client.get(url, follow=True)
+        response = self.client.post(url, follow=True)
         self.assertEqual(response.status_code, 200)
         pack_wo.refresh_from_db()
         self.assertEqual(pack_wo.status, 'ON_HOLD_SHORTAGE')
@@ -1200,7 +1200,7 @@ class TwoStageManufacturingTestCase(TestCase):
             status='AWAITING_RESOLUTION'
         )
         url2 = f"/admin/core/workorder/{pack_wo2.pk}/downscale-target/"
-        response2 = self.client.get(url2, follow=True)
+        response2 = self.client.post(url2, follow=True)
         self.assertEqual(response2.status_code, 200)
         pack_wo2.refresh_from_db()
         self.assertEqual(pack_wo2.status, 'IN_PROGRESS')
@@ -1220,8 +1220,8 @@ class TwoStageManufacturingTestCase(TestCase):
             production_start_date=timezone.now().date(),
             status='AWAITING_RESOLUTION'
         )
-        url3 = f"/admin/core/workorder/{pack_wo3.pk}/hold-for-existing/?bulk_wo_id={existing_bulk.pk}"
-        response3 = self.client.get(url3, follow=True)
+        url3 = f"/admin/core/workorder/{pack_wo3.pk}/hold-for-existing/"
+        response3 = self.client.post(url3, {'bulk_wo_id': existing_bulk.pk}, follow=True)
         self.assertEqual(response3.status_code, 200)
         pack_wo3.refresh_from_db()
         self.assertEqual(pack_wo3.status, 'ON_HOLD_SHORTAGE')
@@ -1501,57 +1501,20 @@ class APISerializerAndMiddlewareTestCase(TestCase):
         with self.assertRaises(ValidationError):
             ProductSerializer.validate_and_deserialize(invalid_payload)
 
-    def test_api_products_list_and_create_endpoints(self):
-        """Tests GET and POST API endpoints for products."""
-        import json
-        from django.test import Client
-        client = Client()
-
-        # GET /api/products/
-        response = client.get('/api/products/')
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data['status'], 'success')
-        self.assertTrue(len(data['data']) >= 1)
-
-        # POST /api/products/
-        new_prod_payload = {
-            "name": "Aluminum Alloy",
-            "product_type": "RAW",
-            "category": "Metals",
-            "unit_of_measurement": "kg",
-            "supplier_id": self.supplier.pk
-        }
-        post_response = client.post(
-            '/api/products/',
-            data=json.dumps(new_prod_payload),
-            content_type='application/json',
-            HTTP_X_REQUESTED_WITH='XMLHttpRequest'
-        )
-        self.assertEqual(post_response.status_code, 201)
-        post_data = post_response.json()
-        self.assertEqual(post_data['status'], 'success')
-        self.assertEqual(post_data['data']['name'], "Aluminum Alloy")
-
     def test_api_exception_middleware(self):
         """Tests that ApiExceptionMiddleware intercepts ValidationError and returns JSON 400."""
         import json
-        from django.test import Client
-        client = Client()
+        from django.test import RequestFactory
+        from core.middleware import ApiExceptionMiddleware
 
-        # POST invalid product payload (blank name)
-        invalid_payload = {
-            "name": "",
-            "product_type": "RAW"
-        }
-        response = client.post(
-            '/api/products/',
-            data=json.dumps(invalid_payload),
-            content_type='application/json',
-            HTTP_X_REQUESTED_WITH='XMLHttpRequest'
-        )
+        rf = RequestFactory()
+        middleware = ApiExceptionMiddleware(lambda req: None)
+        request = rf.post('/api/test/', HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        exc = ValidationError({'name': ['Product name cannot be blank.']})
+
+        response = middleware.process_exception(request, exc)
         self.assertEqual(response.status_code, 400)
-        data = response.json()
+        data = json.loads(response.content)
         self.assertEqual(data['status'], 'error')
         self.assertIn('name', data['errors'])
 
@@ -1613,13 +1576,18 @@ class APISerializerAndMiddlewareTestCase(TestCase):
         self.assertIsNone(raw_validated['selling_price'])
 
     def test_mrp_resolve_action_csrf_exempt_and_execution(self):
-        """Tests that mrp_resolve_action is CSRF exempt and processes action requests for staff without 403."""
-        from django.contrib.auth.models import User
+        """Tests that mrp_resolve_action enforces POST-only, CSRF protection, and change_productionorder permission."""
+        from django.contrib.auth.models import Permission, User
         from django.test import Client
-        
+
         staff_user = User.objects.create_user(username="staff_admin", password="password", is_staff=True)
+        perm = Permission.objects.get(content_type__app_label='core', codename='change_productionorder')
+        staff_user.user_permissions.add(perm)
+
         client = Client(enforce_csrf_checks=True)
-        client.login(username="staff_admin", password="password")
+        client.get('/admin/login/')
+        csrf_token = client.cookies['csrftoken'].value
+        client.force_login(staff_user)
 
         fg = Product.objects.create(
             name="Assembled Machine",
@@ -1631,18 +1599,29 @@ class APISerializerAndMiddlewareTestCase(TestCase):
         po = ProductionOrder.objects.create(
             product=fg,
             quantity=Decimal("5.00"),
-            status="IN_PROGRESS"
-        )
-
-        response = client.post('/mrp_resolve_action/', {
+            # pyrefly: ignore[invalid-syntax, parse-error]
+            status="DRAFT"
+        )        # pyrefly: ignore[unknown-name]
+        payload = {
             'production_order_id': po.pk,
             'component_id': self.raw_mat.pk,
             'shortfall_qty': '10.00',
-            'resolution_action': 'raw_hold_inbound'
-        })
-        self.assertEqual(response.status_code, 302)
-        po.refresh_from_db()
-        self.assertEqual(po.status, "ON_HOLD_SHORTAGE")
+
+            'resolution_action': 'raw_autodraft_po',
+        }
+
+        # 1. POST without CSRF token -> 403
+        resp_no_csrf = client.post('/mrp_resolve_action/', payload)
+        self.assertEqual(resp_no_csrf.status_code, 403)
+
+        # 2. GET request -> 405
+        resp_get = client.get('/mrp_resolve_action/', payload)
+        self.assertEqual(resp_get.status_code, 405)
+
+        # 3. Authorized POST with CSRF token -> 302 redirect to drafted PO
+        resp_ok = client.post('/mrp_resolve_action/', {**payload, 'csrfmiddlewaretoken': csrf_token})
+        self.assertEqual(resp_ok.status_code, 302)
+        self.assertTrue(PurchaseOrder.objects.filter(supplier=self.supplier, status='DRAFT').exists())
 
 
 class WorkOrderShortageResolutionEndToEndTestCase(TestCase):

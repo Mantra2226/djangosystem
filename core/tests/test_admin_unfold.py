@@ -433,8 +433,12 @@ class UnfoldAdminIntegrationTests(TestCase):
             status='DRAFT'
         )
 
-        url = f'/mrp_resolve_action/?production_order_id={po.pk}&component_id={self.tin_pkg.pk}&shortfall_qty=50.00&resolution_action=raw_autodraft_po'
-        response = self.client.get(url)
+        response = self.client.post('/mrp_resolve_action/', {
+            'production_order_id': po.pk,
+            'component_id': self.tin_pkg.pk,
+            'shortfall_qty': '50.00',
+            'resolution_action': 'raw_autodraft_po',
+        })
         self.assertEqual(response.status_code, 302)
 
         draft_po = PurchaseOrder.objects.filter(supplier=self.supplier).order_by('-pk').first()
@@ -497,8 +501,12 @@ class UnfoldAdminIntegrationTests(TestCase):
             status='DRAFT'
         )
 
-        url = f'/mrp_resolve_action/?production_order_id={po.pk}&component_id={self.raw_putty.pk}&shortfall_qty=20.00&resolution_action=intermediate_build'
-        response = self.client.get(url)
+        response = self.client.post('/mrp_resolve_action/', {
+            'production_order_id': po.pk,
+            'component_id': self.raw_putty.pk,
+            'shortfall_qty': '20.00',
+            'resolution_action': 'intermediate_build',
+        })
         self.assertEqual(response.status_code, 302)
 
         child_wo = WorkOrder.objects.filter(product=self.raw_putty).order_by('-pk').first()

@@ -199,7 +199,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-resolve-shortage', args=[pkg_wo.pk, 'DOWNSCALE_TARGET'])
-        response = self.client.get(url)
+        response = self.client.post(url)
 
         # Assert 302 redirect
         self.assertEqual(response.status_code, 302)
@@ -231,7 +231,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-resolve-shortage', args=[pkg_wo.pk, 'TOP_UP_BULK'])
-        response = self.client.get(url)
+        response = self.client.post(url)
 
         self.assertEqual(response.status_code, 302)
 
@@ -348,7 +348,9 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-resolve-shortage', args=[pkg_wo.pk, 'DOWNSCALE_TARGET'])
-        response = limited_client.get(url)
+        get_response = limited_client.get(url)
+        self.assertEqual(get_response.status_code, 405)
+        response = limited_client.post(url)
         self.assertEqual(response.status_code, 403)
 
         # Verify work order status was NOT changed
@@ -366,7 +368,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-resolve-shortage', args=[pkg_wo.pk, 'INVALID_CHOICE'])
-        response = self.client.get(url, follow=True)
+        response = self.client.post(url, follow=True)
 
         self.assertEqual(response.status_code, 200)
         # Verify error message was emitted

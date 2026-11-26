@@ -14,13 +14,15 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError, ObjectDoesNotExist, PermissionDenied
 from django.db import models
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from django.views.decorators.http import require_POST
 
 from unfold.admin import ModelAdmin, TabularInline, StackedInline
 from unfold.contrib.filters.admin import RangeDateFilter, RangeNumericFilter, SingleNumericFilter, MultipleRelatedDropdownFilter
@@ -610,8 +612,8 @@ class ProductionOrderItemInline(TabularInline):
             override_url = reverse('admin:core_productionorder_resolve_item_override', args=[obj.pk])
             return format_html(
                 '<div style="display: flex; gap: 6px;">'
-                '<a href="{}" class="inline-flex items-center px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded shadow-sm">Draft PO</a>'
-                '<a href="{}" class="inline-flex items-center px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded shadow-sm">Override</a>'
+                '<button type="submit" formaction="{}" formmethod="post" formnovalidate class="inline-flex items-center px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded shadow-sm border-0 cursor-pointer">Draft PO</button>'
+                '<button type="submit" formaction="{}" formmethod="post" formnovalidate class="inline-flex items-center px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded shadow-sm border-0 cursor-pointer">Override</button>'
                 '</div>',
                 po_url,
                 override_url
@@ -776,7 +778,12 @@ class ProductionOrderAdmin(ModelAdmin):
         ]
         return custom_urls + urls
 
+    @method_decorator(require_POST)
     def action_resolve_po_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_raw_autodraft_po
@@ -788,7 +795,12 @@ class ProductionOrderAdmin(ModelAdmin):
         )
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def action_resolve_inbound_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_raw_hold_inbound
@@ -803,7 +815,12 @@ class ProductionOrderAdmin(ModelAdmin):
             self.message_user(request, f"Inbound hold error: {str(e)}", level=messages.ERROR)
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def action_resolve_downscale_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_batch_downscale
@@ -818,7 +835,12 @@ class ProductionOrderAdmin(ModelAdmin):
             self.message_user(request, f"Downscale error: {str(e)}", level=messages.ERROR)
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def action_resolve_build_child_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_intermediate_build
@@ -833,7 +855,12 @@ class ProductionOrderAdmin(ModelAdmin):
             self.message_user(request, f"Sub-assembly spawn error: {str(e)}", level=messages.ERROR)
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def action_resolve_hold_active_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_intermediate_hold_active
@@ -848,11 +875,16 @@ class ProductionOrderAdmin(ModelAdmin):
             self.message_user(request, f"Active run hold error: {str(e)}", level=messages.ERROR)
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def action_resolve_override_view(self, request, object_id, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
         from .services import resolve_item_override
-        notes = request.GET.get('notes') or request.POST.get('notes') or f"Authorized override by {request.user.username}"
+        notes = request.POST.get('notes') or f"Authorized override by {request.user.username}"
         resolve_item_override(po, item.raw_material_id, user=request.user, notes=notes)
         self.message_user(
             request,
@@ -861,7 +893,12 @@ class ProductionOrderAdmin(ModelAdmin):
         )
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def resolve_item_po_view(self, request, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         item = get_object_or_404(ProductionOrderItem, pk=item_id)
         po = item.production_order
         item.resolve_with_po()
@@ -872,10 +909,15 @@ class ProductionOrderAdmin(ModelAdmin):
         )
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def resolve_item_override_view(self, request, item_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not request.user.has_perm('core.change_productionorder'):
+            raise PermissionDenied
         item = get_object_or_404(ProductionOrderItem, pk=item_id)
         po = item.production_order
-        notes = request.GET.get('notes') or request.POST.get('notes') or f"Authorized override by {request.user.username}"
+        notes = request.POST.get('notes') or f"Authorized override by {request.user.username}"
         item.resolve_with_override(user=request.user, notes=notes)
         self.message_user(
             request,
@@ -1307,7 +1349,7 @@ class ProductionOrderAdmin(ModelAdmin):
                 </div>
                 """
             else:  # UNRESOLVED
-                btn_style = "color: #ffffff !important; text-decoration: none; padding: 6px 12px; border-radius: 4px; font-weight: 600; font-size: 11px; display: inline-flex; align-items: center;"
+                btn_style = "color: #ffffff !important; text-decoration: none; padding: 6px 12px; border-radius: 4px; font-weight: 600; font-size: 11px; display: inline-flex; align-items: center; border: none; cursor: pointer;"
                 action_btns = []
 
                 downscale_url = reverse('admin:core_productionorder_resolve_downscale', args=[obj.pk, item.pk])
@@ -1317,7 +1359,7 @@ class ProductionOrderAdmin(ModelAdmin):
                     # RAW material options
                     draft_po_url = reverse('admin:core_productionorder_resolve_po', args=[obj.pk, item.pk])
                     action_btns.append(
-                        f'<a href="{draft_po_url}" style="{btn_style} background: #2563eb;">Draft Purchase Order</a>'
+                        f'<button type="submit" formaction="{draft_po_url}" formmethod="post" formnovalidate style="{btn_style} background: #2563eb;">Draft Purchase Order</button>'
                     )
                     # Check inbound PO existence
                     inbound_pos = PurchaseOrder.objects.filter(
@@ -1327,19 +1369,19 @@ class ProductionOrderAdmin(ModelAdmin):
                     if inbound_pos.exists():
                         inbound_url = reverse('admin:core_productionorder_resolve_inbound', args=[obj.pk, item.pk])
                         action_btns.append(
-                            f'<a href="{inbound_url}" style="{btn_style} background: #475569;">Hold Inbound Purchase Order</a>'
+                            f'<button type="submit" formaction="{inbound_url}" formmethod="post" formnovalidate style="{btn_style} background: #475569;">Hold Inbound Purchase Order</button>'
                         )
                     action_btns.append(
-                        f'<a href="{downscale_url}" style="{btn_style} background: #d97706;">Downscale Production Batch</a>'
+                        f'<button type="submit" formaction="{downscale_url}" formmethod="post" formnovalidate style="{btn_style} background: #d97706;">Downscale Production Batch</button>'
                     )
                     action_btns.append(
-                        f'<a href="{override_url}" style="{btn_style} background: #4b5563;">Authorize Supervisor Override</a>'
+                        f'<button type="submit" formaction="{override_url}" formmethod="post" formnovalidate style="{btn_style} background: #4b5563;">Authorize Supervisor Override</button>'
                     )
                 else:
                     # INTERMEDIATE material options
                     child_wo_url = reverse('admin:core_productionorder_resolve_build_child', args=[obj.pk, item.pk])
                     action_btns.append(
-                        f'<a href="{child_wo_url}" style="{btn_style} background: #7c3aed;">Trigger Child Work Order</a>'
+                        f'<button type="submit" formaction="{child_wo_url}" formmethod="post" formnovalidate style="{btn_style} background: #7c3aed;">Trigger Child Work Order</button>'
                     )
                     # Check active runs
                     active_runs = ProductionOrder.objects.filter(
@@ -1349,13 +1391,13 @@ class ProductionOrderAdmin(ModelAdmin):
                     if active_runs.exists():
                         hold_active_url = reverse('admin:core_productionorder_resolve_hold_active', args=[obj.pk, item.pk])
                         action_btns.append(
-                            f'<a href="{hold_active_url}" style="{btn_style} background: #0891b2;">Hold for Active Production Run</a>'
+                            f'<button type="submit" formaction="{hold_active_url}" formmethod="post" formnovalidate style="{btn_style} background: #0891b2;">Hold for Active Production Run</button>'
                         )
                     action_btns.append(
-                        f'<a href="{downscale_url}" style="{btn_style} background: #d97706;">Downscale Production Batch</a>'
+                        f'<button type="submit" formaction="{downscale_url}" formmethod="post" formnovalidate style="{btn_style} background: #d97706;">Downscale Production Batch</button>'
                     )
                     action_btns.append(
-                        f'<a href="{override_url}" style="{btn_style} background: #4b5563;">Authorize Supervisor Override</a>'
+                        f'<button type="submit" formaction="{override_url}" formmethod="post" formnovalidate style="{btn_style} background: #4b5563;">Authorize Supervisor Override</button>'
                     )
 
                 card = f"""
@@ -2675,7 +2717,10 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
         }
         return TemplateResponse(request, 'admin/core/workorder/preflight_start_confirmation.html', context)
 
+    @method_decorator(require_POST)
     def resolve_shortage_view(self, request, object_id, choice):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
             raise PermissionDenied("You do not have permission to resolve work order shortages.")
         valid_choices = ['TOP_UP_BULK', 'HOLD_FOR_EXISTING', 'DOWNSCALE_TARGET']
@@ -2685,7 +2730,7 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
             if referer:
                 return HttpResponseRedirect(referer)
             return redirect(reverse('admin:core_workorder_change', args=[object_id]))
-        existing_bulk_wo_id = request.POST.get('bulk_wo_id') or request.GET.get('bulk_wo_id')
+        existing_bulk_wo_id = request.POST.get('bulk_wo_id')
         if existing_bulk_wo_id:
             try:
                 existing_bulk_wo_id = int(existing_bulk_wo_id)
@@ -2723,6 +2768,10 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
         return redirect(reverse('admin:core_workorder_change', args=[object_id]))
 
     def _resolve_shortage_view(self, request, object_id, action_choice, existing_bulk_wo_id=None):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
+            raise PermissionDenied("You do not have permission to resolve work order shortages.")
         work_order = get_object_or_404(WorkOrder, pk=object_id)
         try:
             work_order.resolve_bulk_shortage(action_choice, existing_bulk_wo_id=existing_bulk_wo_id)
@@ -2747,20 +2796,29 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
             return HttpResponseRedirect(referer)
         return redirect(reverse('admin:core_workorder_change', args=[object_id]))
 
+    @method_decorator(require_POST)
     def top_up_bulk_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
             raise PermissionDenied("You do not have permission to resolve work order shortages.")
         return self._resolve_shortage_view(request, object_id, 'TOP_UP_BULK')
 
+    @method_decorator(require_POST)
     def downscale_target_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
             raise PermissionDenied("You do not have permission to resolve work order shortages.")
         return self._resolve_shortage_view(request, object_id, 'DOWNSCALE_TARGET')
 
+    @method_decorator(require_POST)
     def hold_for_existing_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
             raise PermissionDenied("You do not have permission to resolve work order shortages.")
-        existing_bulk_wo_id = request.POST.get('bulk_wo_id') or request.GET.get('bulk_wo_id')
+        existing_bulk_wo_id = request.POST.get('bulk_wo_id')
         if existing_bulk_wo_id:
             try:
                 existing_bulk_wo_id = int(existing_bulk_wo_id)
