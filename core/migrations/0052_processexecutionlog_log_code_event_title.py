@@ -49,7 +49,6 @@ class Migration(migrations.Migration):
             name='log_code',
             field=models.CharField(
                 blank=True,
-                db_index=True,
                 editable=False,
                 help_text='Unique business identifier (e.g. PEL-00001).',
                 max_length=32,
