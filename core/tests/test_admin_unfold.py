@@ -172,7 +172,7 @@ class UnfoldAdminIntegrationTests(TestCase):
             customer=self.customer,
             order_number="SO-202608-TEST",
             invoicing_policy="ORDER_BASED",
-            status="draft"
+            status="DRAFT"
         )
         SalesOrderItem.objects.create(
             sales_order=order,
@@ -188,7 +188,7 @@ class UnfoldAdminIntegrationTests(TestCase):
         self.assertEqual(response.status_code, 200)
 
         order.refresh_from_db()
-        self.assertEqual(order.status, 'approved')
+        self.assertEqual(order.status, 'APPROVED')
         self.assertTrue(SalesInvoice.objects.filter(sales_order=order).exists())
 
     def test_sales_invoice_pdf_action_button(self):

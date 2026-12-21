@@ -29,7 +29,7 @@ def get_profit_and_loss_summary(start_date=None, end_date=None):
     """
     inv_qs = SalesInvoice.objects.all()
     fin_qs = FinanceEntry.objects.all()
-    disp_qs = DispatchRecord.objects.filter(status='delivered')
+    disp_qs = DispatchRecord.objects.filter(status='DELIVERED')
 
     if start_date:
         inv_qs = inv_qs.filter(invoice_date__gte=start_date)
@@ -247,7 +247,7 @@ def get_ar_ap_aging_report():
 
     # Accounts Receivable (Sales Invoices unpaid/partial/draft/posted)
     unpaid_sales_invoices = SalesInvoice.objects.filter(
-        status__in=['DRAFT', 'POSTED', 'PARTIALLY_PAID', 'Unpaid', 'Partial']
+        status__in=['DRAFT', 'POSTED', 'PARTIALLY_PAID']
     ).select_related('customer')
     
     ar_aging = {

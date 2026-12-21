@@ -249,7 +249,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
             contact_info='acme@test.com',
             shipping_address='123 Glazing Way'
         )
-        so = SalesOrder.objects.create(customer=customer, status='draft')
+        so = SalesOrder.objects.create(customer=customer, status='DRAFT')
         SalesOrderItem.objects.create(
             sales_order=so,
             product=self.glass_putty_tin,
@@ -262,7 +262,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
 
         so.refresh_from_db()
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
 
         # Check SalesInvoice generated
         invoice = SalesInvoice.objects.filter(customer=customer).first()

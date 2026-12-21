@@ -65,7 +65,7 @@ class SalesBillingMilestone2Tests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -98,7 +98,7 @@ class SalesBillingMilestone2Tests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='DELIVERY_BASED',
-            status='draft'
+            status='DRAFT'
         )
         so_item = SalesOrderItem.objects.create(
             sales_order=so,
@@ -111,7 +111,7 @@ class SalesBillingMilestone2Tests(TestCase):
         self.assertIsNone(inv)
         self.assertEqual(so.invoices.count(), 0)
         so.refresh_from_db()
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
 
         # 2. Dispatch shipment for 15 units
         dispatch = DispatchRecord.objects.create(
@@ -119,7 +119,7 @@ class SalesBillingMilestone2Tests(TestCase):
             customer=self.customer,
             product=self.glass_putty_5kg,
             quantity_dispatched=Decimal("15.00"),
-            status='shipped',
+            status='SHIPPED',
             dispatch_date=timezone.now().date()
         )
 
@@ -159,7 +159,7 @@ class SalesBillingMilestone2Tests(TestCase):
             customer=self.customer,
             product=self.glass_putty_5kg,
             quantity_dispatched=Decimal("10.00"),
-            status='delivered',
+            status='DELIVERED',
             dispatch_date=timezone.now().date()
         )
 
@@ -284,12 +284,12 @@ class SalesBillingMilestone2Tests(TestCase):
         item_inline = SalesOrderItemInline(SalesOrder, self.site)
 
         draft_so = SalesOrder.objects.create(customer=self.customer)
-        self.assertEqual(draft_so.status, 'draft')
+        self.assertEqual(draft_so.status, 'DRAFT')
 
         approved_so = SalesOrder.objects.create(customer=self.customer)
         SalesOrderItem.objects.create(sales_order=approved_so, product=self.glass_putty_5kg, quantity_ordered=Decimal("10.00"))
         approved_so.refresh_from_db()
-        self.assertEqual(approved_so.status, 'approved')
+        self.assertEqual(approved_so.status, 'APPROVED')
 
         req_staff = self.factory.get('/admin/')
         req_staff.user = self.staff_user

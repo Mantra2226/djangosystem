@@ -53,7 +53,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -82,7 +82,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -96,7 +96,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         so.refresh_from_db()
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
 
         invoice = so.invoices.filter(status='POSTED').first()
         self.assertIsNotNone(invoice)
@@ -119,7 +119,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -142,7 +142,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='DELIVERY_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -155,14 +155,14 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
 
         self.assertIsNone(invoice)
         self.assertEqual(so.invoices.count(), 0)
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
 
     def test_idempotent_order_confirmation_prevents_duplicate_invoices(self):
         """Calling confirm_and_generate_invoice multiple times returns the single active invoice."""
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -184,7 +184,7 @@ class OrderConfirmationInvoiceAutogenTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,

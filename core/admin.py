@@ -183,17 +183,17 @@ class SalesOrderItemInline(TabularInline):
         return format_admin_currency(0)
 
     def has_add_permission(self, request, obj=None):
-        if obj and obj.status != 'draft' and not request.user.is_superuser:
+        if obj and obj.status != 'DRAFT' and not request.user.is_superuser:
             return False
         return super().has_add_permission(request, obj)
 
     def has_change_permission(self, request, obj=None):
-        if obj and obj.status != 'draft' and not request.user.is_superuser:
+        if obj and obj.status != 'DRAFT' and not request.user.is_superuser:
             return False
         return super().has_change_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
-        if obj and obj.status != 'draft' and not request.user.is_superuser:
+        if obj and obj.status != 'DRAFT' and not request.user.is_superuser:
             return False
         return super().has_delete_permission(request, obj)
 
@@ -355,7 +355,7 @@ class InventoryProductTypeFilter(admin.SimpleListFilter):
         val = self.value()
         if not val:
             return queryset
-        val_upper = val.upper().strip()
+        val_upper = val.strip().upper()
 
         # Keyword classification for packaging items (Tins, Lids, Labels, Containers)
         packaging_q = (
@@ -544,7 +544,7 @@ class ProductionOrderAdminForm(forms.ModelForm):
             if not is_new and self.instance.pk:
                 orig_wo_id = ProductionOrder.objects.filter(pk=self.instance.pk).values_list('work_order_id', flat=True).first()
 
-            if (is_new or orig_wo_id != wo.pk) and (wo.status or '').upper().strip() == 'COMPLETED':
+            if (is_new or orig_wo_id != wo.pk) and wo.status == 'COMPLETED':
                 raise forms.ValidationError(
                     f"Work Order '{wo.work_order_code or wo.pk}' cannot be linked because it is already COMPLETED. "
                     f"Completed work orders cannot be linked to newly created or reassigned production orders "
@@ -967,10 +967,10 @@ class ProductionOrderAdmin(ModelAdmin):
 
     @display(description='MRP Resolution')
     def mrp_status_badge(self, obj):
-        if obj.work_order and (obj.work_order.status or '').upper() in ['IN_PROGRESS', 'COMPLETED']:
+        if obj.work_order and obj.work_order.status in ['IN_PROGRESS', 'COMPLETED']:
             applied = obj.resolution_applied or "RESOLVED"
             return render_status_badge(f"LOCKED ({applied})", '#10b981')
-        if (obj.status or '').upper() in ['IN_PROGRESS', 'COMPLETED']:
+        if obj.status in ['IN_PROGRESS', 'COMPLETED']:
             applied = obj.resolution_applied or "RESOLVED"
             return render_status_badge(f"LOCKED ({applied})", '#10b981')
         if obj.status == 'AWAITING_PROCUREMENT':
@@ -1040,9 +1040,9 @@ class ProductionOrderAdmin(ModelAdmin):
         if not obj or not obj.pk:
             return mark_safe('<div style="color: #94a3b8; font-style: italic;">Save Production Order to render execution milestones.</div>')
 
-        status = (obj.status or '').upper().strip()
+        status = obj.status or ''
         wo = obj.work_order
-        wo_status = (wo.status or '').upper().strip() if wo else ''
+        wo_status = (wo.status or '') if wo else ''
 
         # Step 1: MRP Check
         has_shortages = obj.has_unresolved_shortages or status in ['ON_HOLD_SHORTAGE', 'PARTIALLY_RESOLVED']
@@ -1192,8 +1192,8 @@ class ProductionOrderAdmin(ModelAdmin):
 
         # Locked Banner: Only when production run is actively in progress or completed
         is_active_or_completed = (
-            (obj.status or '').upper() in ['IN_PROGRESS', 'COMPLETED'] or
-            (obj.work_order and (obj.work_order.status or '').upper() in ['IN_PROGRESS', 'COMPLETED'])
+            obj.status in ['IN_PROGRESS', 'COMPLETED'] or
+            (obj.work_order and obj.work_order.status in ['IN_PROGRESS', 'COMPLETED'])
         )
         if is_active_or_completed:
             resolved_time = obj.resolved_at.strftime('%Y-%m-%d %H:%M') if obj.resolved_at else "Run Commencement"
@@ -1856,11 +1856,11 @@ class SalesOrderAdmin(ModelAdmin):
     @display(description='Status')
     def status_badge(self, obj):
         color_map = {
-            'draft': '#64748b',                # Slate Grey
-            'approved': '#2563eb',             # Royal Blue
-            'partially_dispatched': '#f59e0b', # Amber
-            'completed': '#10b981',            # Emerald Green
-            'cancelled': '#ef4444',            # Crimson Red
+            'DRAFT': '#64748b',                # Slate Grey
+            'APPROVED': '#2563eb',             # Royal Blue
+            'PARTIALLY_DISPATCHED': '#f59e0b', # Amber
+            'COMPLETED': '#10b981',            # Emerald Green
+            'CANCELLED': '#ef4444',            # Crimson Red
         }
         bg = color_map.get(obj.status, '#64748b')
         return render_status_badge(obj.get_status_display(), bg)
@@ -1868,7 +1868,7 @@ class SalesOrderAdmin(ModelAdmin):
     @action(description="Confirm Order & Generate Invoice", url_path="confirm-order-action")
     def action_confirm_order(self, request, object_id):
         order = get_object_or_404(SalesOrder, pk=object_id)
-        if order.status == 'cancelled':
+        if order.status == 'CANCELLED':
             self.message_user(request, f"Sales Order #{order.order_number} is cancelled.", level=messages.ERROR)
             return redirect(reverse('admin:core_salesorder_change', args=[object_id]))
         try:
@@ -1890,7 +1890,7 @@ class SalesOrderAdmin(ModelAdmin):
         return redirect(reverse('admin:core_salesorder_change', args=[object_id]))
 
     def get_readonly_fields(self, request, obj=None):
-        if obj and obj.status != 'draft' and not request.user.is_superuser:
+        if obj and obj.status != 'DRAFT' and not request.user.is_superuser:
             return ['customer', 'order_number', 'status', 'invoicing_policy', 'created_at', 'updated_at', 'invoices_viewer']
         return self.readonly_fields
 
@@ -1904,7 +1904,7 @@ class SalesOrderAdmin(ModelAdmin):
         super().save_related(request, form, formsets, change)
         order = form.instance
         order.update_status(save=True)
-        if order.invoicing_policy == 'ORDER_BASED' and order.status in ['approved', 'partially_dispatched', 'completed']:
+        if order.invoicing_policy == 'ORDER_BASED' and order.status in ['APPROVED', 'PARTIALLY_DISPATCHED', 'COMPLETED']:
             if order.items.exists() and not order.invoices.filter(status__in=['DRAFT', 'POSTED', 'PARTIALLY_PAID', 'PAID']).exists():
                 order.confirm_and_generate_invoice()
 
@@ -2409,10 +2409,10 @@ class DispatchRecordAdmin(ModelAdmin):
     @display(description='Status')
     def status_badge(self, obj):
         color_map = {
-            'pending': '#f59e0b',          # Amber
-            'shipped': '#2563eb',          # Royal Blue
-            'delivered': '#10b981',        # Emerald Green
-            'cancelled': '#ef4444',        # Crimson Red
+            'PENDING': '#f59e0b',          # Amber
+            'SHIPPED': '#2563eb',          # Royal Blue
+            'DELIVERED': '#10b981',        # Emerald Green
+            'CANCELLED': '#ef4444',        # Crimson Red
         }
         bg = color_map.get(obj.status, '#64748b')
         return render_status_badge(obj.get_status_display(), bg)

@@ -130,7 +130,7 @@ class SalesBillingModelTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         item1 = SalesOrderItem.objects.create(
             sales_order=so,
@@ -146,7 +146,7 @@ class SalesBillingModelTests(TestCase):
         invoice = so.confirm_and_generate_invoice()
 
         so.refresh_from_db()
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
         self.assertIsNotNone(invoice)
         self.assertEqual(invoice.sales_order, so)
         self.assertEqual(invoice.customer, self.customer)
@@ -176,7 +176,7 @@ class SalesBillingModelTests(TestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='DELIVERY_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -187,7 +187,7 @@ class SalesBillingModelTests(TestCase):
         invoice = so.confirm_and_generate_invoice()
 
         so.refresh_from_db()
-        self.assertEqual(so.status, 'approved')
+        self.assertEqual(so.status, 'APPROVED')
         self.assertIsNone(invoice)
         self.assertEqual(so.invoices.count(), 0)
 

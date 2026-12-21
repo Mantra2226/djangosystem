@@ -60,7 +60,7 @@ def _prepare_log_payload(
     Standardizes log payload and enforces string truncation guard.
     Overflow is safely placed into the details JSONField.
     """
-    level_normalized = (level or 'INFO').upper().strip()
+    level_normalized = str(level or 'INFO').strip().upper()
     if level_normalized not in ['DEBUG', 'INFO', 'SUCCESS', 'WARNING', 'ERROR']:
         level_normalized = 'INFO'
 

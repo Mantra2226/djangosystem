@@ -355,7 +355,7 @@ def export_financial_analytics_excel(request):
     }
 
     # Sheet 3: COGS Dispatches (Itemized lines strictly reconciled with P&L COGS)
-    disp_qs = DispatchRecord.objects.filter(status='delivered').select_related('customer', 'product', 'sales_order_item__sales_order')
+    disp_qs = DispatchRecord.objects.filter(status='DELIVERED').select_related('customer', 'product', 'sales_order_item__sales_order')
     if start_date:
         disp_qs = disp_qs.filter(dispatch_date__gte=start_date)
     if end_date:
@@ -751,7 +751,7 @@ class WorkOrderViewSet(mixins.ListModelMixin,
         Triggers Phase 3 stock reconciliation and releases unconsumed allocations.
         """
         work_order = self.get_object()
-        current_status = (work_order.status or '').upper().strip()
+        current_status = work_order.status or ''
         if current_status != 'IN_PROGRESS':
             return Response(
                 {'error': f"Cannot complete Work Order #{work_order.pk}: current status is '{work_order.status}'. Only 'IN_PROGRESS' orders can be completed."},

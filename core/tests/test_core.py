@@ -517,7 +517,7 @@ class MRPEngineTestCase(TestCase):
         
         # 1. SalesOrder starts in draft status with 0 items
         so = SalesOrder.objects.create(customer=customer)
-        self.assertEqual(so.status, "draft")
+        self.assertEqual(so.status, "DRAFT")
         self.assertTrue(so.order_number.startswith("SO-"))
         self.assertNotIn("SO-SO-", str(so))
 
@@ -528,7 +528,7 @@ class MRPEngineTestCase(TestCase):
             quantity_ordered=Decimal("10.00")
         )
         so.refresh_from_db()
-        self.assertEqual(so.status, "approved")
+        self.assertEqual(so.status, "APPROVED")
         self.assertEqual(item.unit_price, Decimal("500.00"))
         self.assertEqual(item.total_price, Decimal("5000.00"))
 
@@ -542,17 +542,17 @@ class MRPEngineTestCase(TestCase):
             product=self.finished_good,
             quantity_dispatched=Decimal("4.00"),
             dispatch_date=timezone.now().date(),
-            status="shipped"
+            status="SHIPPED"
         )
         self.assertEqual(d1.dispatch_code, "DISP-0001")
         self.assertTrue(d1.is_stock_deducted)
         inv.refresh_from_db()
         self.assertEqual(inv.quantity_available, Decimal("16.00"))  # 20 - 4 = 16
         so.refresh_from_db()
-        self.assertEqual(so.status, "partially_dispatched")
+        self.assertEqual(so.status, "PARTIALLY_DISPATCHED")
 
         # Move d1 to delivered -> sets delivery_date
-        d1.status = "delivered"
+        d1.status = "DELIVERED"
         d1.save()
         self.assertIsNotNone(d1.delivery_date)
 
@@ -562,14 +562,14 @@ class MRPEngineTestCase(TestCase):
             product=self.finished_good,
             quantity_dispatched=Decimal("6.00"),
             dispatch_date=timezone.now().date(),
-            status="shipped"
+            status="SHIPPED"
         )
         self.assertEqual(d2.dispatch_code, "DISP-0002")
         self.assertTrue(d2.is_stock_deducted)
         inv.refresh_from_db()
         self.assertEqual(inv.quantity_available, Decimal("10.00"))  # 16 - 6 = 10
         so.refresh_from_db()
-        self.assertEqual(so.status, "completed")
+        self.assertEqual(so.status, "COMPLETED")
         self.assertEqual(d2.customer, customer)
 
         # 5. Customer mismatch guard validation
@@ -579,7 +579,7 @@ class MRPEngineTestCase(TestCase):
             customer=other_customer,
             product=self.finished_good,
             quantity_dispatched=Decimal("1.00"),
-            status="pending"
+            status="PENDING"
         )
         with self.assertRaises(ValidationError):
             mismatched_dispatch.full_clean()
@@ -589,7 +589,7 @@ class MRPEngineTestCase(TestCase):
             sales_order_item=item,
             product=self.finished_good,
             quantity_dispatched=Decimal("1.00"),
-            status="pending"
+            status="PENDING"
         )
         with self.assertRaises(ValidationError):
             blocked_dispatch.full_clean()
@@ -613,7 +613,7 @@ class MRPEngineTestCase(TestCase):
             sales_order_item=item_active,
             product=other_product,
             quantity_dispatched=Decimal("1.00"),
-            status="pending"
+            status="PENDING"
         )
         with self.assertRaises(ValidationError) as ctx:
             mismatched_prod_dispatch.full_clean()
@@ -1371,7 +1371,7 @@ class ReportingAndOptimizationTestCase(TestCase):
 
         self.sales_order = SalesOrder.objects.create(
             customer=self.customer,
-            status="approved"
+            status="APPROVED"
         )
         self.so_item = SalesOrderItem.objects.create(
             sales_order=self.sales_order,
@@ -1383,7 +1383,7 @@ class ReportingAndOptimizationTestCase(TestCase):
             customer=self.customer,
             product=self.product,
             quantity_dispatched=Decimal("10.00"),
-            status="delivered",
+            status="DELIVERED",
             dispatch_date=timezone.now().date()
         )
         self.sales_invoice = SalesInvoice.objects.create(

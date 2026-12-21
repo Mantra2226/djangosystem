@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Sum, Q
 from django.utils import timezone
 from core.models import (
+    MAX_BOM_DEPTH,
     Product, BillOfMaterial, BOMItem, Inventory, ProductionOrder, ProductionOrderItem,
     WorkOrder, WorkOrderMaterialLine, PurchaseOrder, PurchaseOrderItem, ProcurementOrder,
     ProcessExecutionLog
@@ -17,14 +18,20 @@ from core.models import (
 from core.services.logging_service import log_execution_event
 
 
-def explode_material_requirements(product, target_quantity=Decimal('1.0000'), visited=None):
+def explode_material_requirements(product, target_quantity=Decimal('1.0000'), visited=None, depth=0):
     """
     Recursively flattens a multi-level Bill of Materials down to its 
     foundational raw materials and unconfigured sub-assemblies.
+    Enforces MAX_BOM_DEPTH = 10 and cycle detection (ARCH-02).
     """
     if visited is None:
         visited = set()
-    
+
+    if depth > MAX_BOM_DEPTH:
+        raise ValidationError(
+            f"BOM nesting depth exceeds the maximum allowed limit of {MAX_BOM_DEPTH} levels."
+        )
+
     # Emergency Loop Break: Safely halts if a circular loop slips through admin validation
     if product.pk in visited:
         raise ValidationError(
@@ -52,7 +59,8 @@ def explode_material_requirements(product, target_quantity=Decimal('1.0000'), vi
         sub_requirements = explode_material_requirements(
             product=sub_component, 
             target_quantity=extended_quantity, 
-            visited=visited.copy()
+            visited=visited.copy(),
+            depth=depth + 1,
         )
         
         # Roll the child totals back up into our local accumulator
@@ -72,7 +80,7 @@ def evaluate_mrp_shortages(production_order):
         return []
 
     work_order = production_order.work_order
-    if getattr(work_order, 'status', '').upper() in ['IN_PROGRESS', 'COMPLETED']:
+    if getattr(work_order, 'status', '') in ['IN_PROGRESS', 'COMPLETED']:
         return []
 
     bom = work_order.bill_of_material

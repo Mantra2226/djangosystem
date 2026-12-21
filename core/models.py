@@ -26,28 +26,15 @@ class Supplier(models.Model):
     contact_info = models.TextField()
 
     def save(self, *args, **kwargs):
-        # Auto-generate unique supplier code if missing
-        if not self.supplier_code:
-            prefix = "SUP"
-            last_supplier = Supplier.objects.filter(
-                supplier_code__startswith=prefix
-            ).order_by('supplier_id').last()
-
-            if last_supplier and last_supplier.supplier_code:
-                try:
-                    last_sequence = int(last_supplier.supplier_code.split('-')[-1])
-                    new_sequence = last_sequence + 1
-                except (ValueError, IndexError):
-                    new_sequence = 1
-            else:
-                new_sequence = 1
-
-            while Supplier.objects.filter(supplier_code=f"{prefix}-{new_sequence:04d}").exists():
-                new_sequence += 1
-
-            self.supplier_code = f"{prefix}-{new_sequence:04d}"
-
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if not self.supplier_code:
+                self.supplier_code = DocumentSequence.get_next_number(
+                    'SUPPLIER',
+                    'SUP',
+                    period_format='',
+                    padding=4,
+                )
+            super().save(*args, **kwargs)
 
     def __str__(self):
         if self.supplier_code:
@@ -91,52 +78,56 @@ class Product(models.Model):
     def save(self, *args, **kwargs):
         is_new = self.pk is None
         previously_completed = False
-        
+
         if not is_new:
             previously_completed = Product.objects.filter(pk=self.pk, product_type='FINISHED').exists()
 
-            
-        # Auto-generate SKU if not provided
-        if not self.sku:
-            prefix_map = {
-                'RAW': 'RM',
-                'FINISHED': 'FG',
-                'INTERMEDIATE': 'INT'
-            }
-            prefix = prefix_map.get(self.product_type, 'UNK')
-            base_sku = slugify(self.name).replace('-', '').upper()[:10] 
-            while True: # Limit base SKU to 10 characters for brevity
-                unique_suffix = secrets.token_hex(3).upper()  # Generate a random 6-character hex string
-                potential_sku = f"{prefix}-{base_sku}-{unique_suffix}"
-                # only assign the SKU if it is unique in the database
-                if not Product.objects.filter(sku=potential_sku).exists():
-                    self.sku = potential_sku
-                    break
+        prefix_map = {
+            'RAW': 'RM',
+            'FINISHED': 'FG',
+            'INTERMEDIATE': 'INT',
+        }
 
-        self.full_clean()  # Ensure validation is performed before saving
-        super().save(*args, **kwargs) 
-           
-        # If the product is a finished good and it was not previously completed, ensure a Main Warehouse inventory row exists
-        if self.product_type == 'FINISHED' and not previously_completed:
-            from core.services import stock
-            stock.ensure_inventory(self, location='Main Warehouse')
+        with transaction.atomic():
+            # Auto-generate SKU atomically via DocumentSequence if not provided
+            if not self.sku:
+                type_key = self.product_type if self.product_type in prefix_map else 'UNK'
+                prefix = prefix_map.get(self.product_type, 'UNK')
+                base_sku = slugify(self.name).replace('-', '').upper()[:10]
+                sku_prefix = f"{prefix}-{base_sku}" if base_sku else prefix
+                self.sku = DocumentSequence.get_next_number(
+                    f"PRODUCT_{type_key}",
+                    prefix,
+                    period_format='',
+                    padding=4,
+                    override_prefix=sku_prefix,
+                )
+
+            self.full_clean()  # Ensure validation is performed before saving
+            super().save(*args, **kwargs)
+
+            # If the product is a finished good and it was not previously completed, ensure a Main Warehouse inventory row exists
+            if self.product_type == 'FINISHED' and not previously_completed:
+                from core.services import stock
+                stock.ensure_inventory(self, location='Main Warehouse')
     # Essential for making dropdown menus and lists readable in the dashboard
     def __str__(self):
         return f"{self.name} ({self.get_product_type_display()}) - SKU: {self.sku}" 
 
 class PurchaseOrder(models.Model):
-    STATUS_CHOICES = [
-        ('DRAFT', 'Draft'),
-        ('SENT', 'Sent to Supplier'),
-        ('PARTIAL', 'Partially Received'),
-        ('RECEIVED', 'Fully Received / Completed'),
-        ('CANCELLED', 'Cancelled'),
-    ]
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        SENT = 'SENT', 'Sent to Supplier'
+        PARTIAL = 'PARTIAL', 'Partially Received'
+        RECEIVED = 'RECEIVED', 'Fully Received / Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    STATUS_CHOICES = Status.choices
     po_id = models.AutoField(primary_key=True)
     po_number = models.CharField(max_length=100, unique=True, editable=False, help_text="System generated unique purchase order number.")
     supplier = models.ForeignKey('Supplier', on_delete=models.PROTECT, related_name='purchase_orders')
     order_date = models.DateField(auto_now_add=True, db_index=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT', db_index=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT, db_index=True)
     notes = models.TextField(blank=True, help_text="Delivery instructions or terms")
 
     def update_delivery_status(self, save=True):
@@ -218,29 +209,22 @@ class PurchaseOrder(models.Model):
                 })
 
     def save(self, *args, **kwargs):
-        # Only generate a PO number if it doesn't have one yet
-        if not self.po_number:
-            current_year = timezone.now().year
-            prefix = f"PO-{current_year}-"
-            latest_po = PurchaseOrder.objects.filter(
-                po_number__startswith=prefix
-            ).order_by('-po_number').first()
-            
-            if latest_po:
-                try:
-                    last_sequence = int(latest_po.po_number.split('-')[-1])
-                    next_sequence = last_sequence + 1
-                except (ValueError, IndexError):
-                    next_sequence = 1
-            else:
-                next_sequence = 1
-            
-            self.po_number = f"{prefix}{next_sequence:05d}"
-            
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if not self.po_number:
+                ref_date = self.order_date or timezone.now()
+                year_str = ref_date.strftime('%Y') if hasattr(ref_date, 'strftime') else str(timezone.now().year)
+                self.po_number = DocumentSequence.get_next_number(
+                    f"PURCHASE_ORDER_{year_str}",
+                    'PO',
+                    target_date=ref_date,
+                    period_format='%Y',
+                    padding=5,
+                )
 
-        if self.pk and self.status not in ('DRAFT', 'CANCELLED'):
-            self.update_delivery_status(save=True)
+            super().save(*args, **kwargs)
+
+            if self.pk and self.status not in ('DRAFT', 'CANCELLED'):
+                self.update_delivery_status(save=True)
 
     def __str__(self):
         return f"{self.po_number} - {self.supplier.name} ({self.get_status_display()})"    
@@ -286,11 +270,12 @@ class PurchaseOrderItem(models.Model):
         return f"{self.product.sku} ({self.quantity_ordered} {self.product.unit_of_measurement}) on {self.purchase_order.po_number}"       
 
 class ProcurementOrder(models.Model):
-    ENTRY_TYPE_CHOICES = [
-        ('DELIVERED', 'Delivered'),
-        ('PENDING', 'Pending'),
-        ('CANCELLED', 'Cancelled'),
-    ]
+    class Status(models.TextChoices):
+        DELIVERED = 'DELIVERED', 'Delivered'
+        PENDING = 'PENDING', 'Pending'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    ENTRY_TYPE_CHOICES = Status.choices
     procurement_order_id = models.AutoField(primary_key=True)
     purchase_order = models.ForeignKey('PurchaseOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='procurements', help_text="The source Purchase Order this delivery belongs to.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='procurement_order', limit_choices_to={'product_type': 'RAW'}, help_text="Only raw materials can be selected for procurement.")
@@ -299,7 +284,7 @@ class ProcurementOrder(models.Model):
     total_cost = models.DecimalField(max_digits=10, decimal_places=2, editable=False, blank=True, default=Decimal('0.00'), help_text="Total cost is automatically calculated based on quantity ordered and price per unit.")
     order_date = models.DateField(default=timezone.now, db_index=True)
     delivery_date = models.DateTimeField(null=True, blank=True, editable=False, help_text="Automatically captures when status changes to Delivered.")
-    status = models.CharField(max_length=255, choices=ENTRY_TYPE_CHOICES, default='PENDING', db_index=True)   
+    status = models.CharField(max_length=255, choices=Status.choices, default=Status.PENDING, db_index=True)   
     delivery_location = models.CharField(max_length=255, default='Main Warehouse')
 
     # Tracking changes for calculations
@@ -501,37 +486,25 @@ class Employee(models.Model):
     hourly_rate = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Hourly rate must be a positive amount greater than zero.")
 
     def save(self, *args, **kwargs):
-        # Auto-generate employee code if missing
-        if not self.employee_code:
-            prefix = "EMP"
-
-            # Look up the last created employee to increment the sequence
-            last_employee = Employee.objects.filter(
-                employee_code__startswith=prefix
-            ).order_by('employee_id').last()
-
-            if last_employee and last_employee.employee_code:
-                try:
-                    last_sequence = int(last_employee.employee_code.split('-')[-1])
-                    new_sequence = last_sequence + 1
-                except (ValueError, IndexError):
-                    new_sequence = 1
-            else:
-                new_sequence = 1
-
-            # Results in: EMP-0001, EMP-0002, etc.
-            self.employee_code = f"{prefix}-{new_sequence:04d}"
-
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if not self.employee_code:
+                self.employee_code = DocumentSequence.get_next_number(
+                    'EMPLOYEE',
+                    'EMP',
+                    period_format='',
+                    padding=4,
+                )
+            super().save(*args, **kwargs)
     def __str__(self):
         return f"{self.employee_code} - {self.employee_name} - ({self.role})"
     
 class WorkOrderInstruction(models.Model):
-    STATUS_CHOICES = [
-        ('CANCELLED', 'Cancelled'),
-        ('IN_PROGRESS', 'In Progress'),
-        ('COMPLETED', 'Completed'),
-    ]
+    class Status(models.TextChoices):
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+        COMPLETED = 'COMPLETED', 'Completed'
+
+    STATUS_CHOICES = Status.choices
     instruction_id = models.AutoField(primary_key=True)
     work_order = models.ForeignKey('WorkOrder', on_delete=models.CASCADE, related_name='instructions')
     product = models.ForeignKey('Product', on_delete=models.SET_NULL, null=True, blank=True)
@@ -540,7 +513,7 @@ class WorkOrderInstruction(models.Model):
     machine=models.CharField(max_length=255, blank=True, null=True, default='No machine assigned')
     instruction_text = models.TextField()    
     estimated_time_minutes = models.PositiveIntegerField(blank=True, null=True, default=0, validators=[MinValueValidator(0)])
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='IN_PROGRESS')
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.IN_PROGRESS)
     
 
     class Meta:
@@ -550,8 +523,7 @@ class WorkOrderInstruction(models.Model):
     def clean(self):
         super().clean()
         if self.work_order and self.work_order.status in ['DRAFT', 'AWAITING_RESOLUTION', 'ON_HOLD_SHORTAGE']:
-            if (self.status or '').upper() == 'COMPLETED':
-                raise ValidationError({
+                raise ValidationError({ 
                     'status': f"Instruction steps cannot be marked as COMPLETED while Work Order #{self.work_order.work_order_code or self.work_order.pk} is in '{self.work_order.status}' status. Start production first."
                 })
 
@@ -581,22 +553,24 @@ class WorkOrderInstruction(models.Model):
         snippet = f"{text_preview}..." if len(self.instruction_text) > 50 else text_preview
         return f"step {self.step_number}: {self.step_name} ({self.status})"     
 class WorkOrder(models.Model):
-    CATEGORY_CHOICES = [
-        ('PRODUCTION', 'Production (Bulk Mixing)'),
-        ('PACKAGING', 'Packaging'),
-    ]
-    STATUS_CHOICES = [
-        ('DRAFT', 'Draft'),
-        ('PENDING', 'Pending'),
-        ('IN_PROGRESS', 'In Progress'),
-        ('COMPLETED', 'Completed'),
-        ('CANCELLED', 'Cancelled'),
-        ('AWAITING_RESOLUTION', 'Awaiting Shortage Resolution'),
-        ('ON_HOLD_SHORTAGE', 'On Hold (Bulk Shortage)'),
-    ]
+    class Category(models.TextChoices):
+        PRODUCTION = 'PRODUCTION', 'Production (Bulk Mixing)'
+        PACKAGING = 'PACKAGING', 'Packaging'
+
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        PENDING = 'PENDING', 'Pending'
+        IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        AWAITING_RESOLUTION = 'AWAITING_RESOLUTION', 'Awaiting Shortage Resolution'
+        ON_HOLD_SHORTAGE = 'ON_HOLD_SHORTAGE', 'On Hold (Bulk Shortage)'
+
+    CATEGORY_CHOICES = Category.choices
+    STATUS_CHOICES = Status.choices
     work_order_id = models.AutoField(primary_key=True)
     work_order_code = models.CharField(max_length=20, unique=True, editable=False, blank=True, null=True)
-    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, editable=False, blank=True, null=True, help_text="Auto-assigned based on product type: INTERMEDIATE -> PRODUCTION, FINISHED -> PACKAGING.")
+    category = models.CharField(max_length=20, choices=Category.choices, editable=False, blank=True, null=True, help_text="Auto-assigned based on product type: INTERMEDIATE -> PRODUCTION, FINISHED -> PACKAGING.")
     bill_of_material = models.ForeignKey('BillOfMaterial', on_delete=models.PROTECT, blank=True, null=True, help_text="The snapshot version of the recipe locked in for this specific operational run.")
     parent_work_order = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='child_packaging_orders', help_text="The Stage 1 Bulk Intermediate work order required prior to running packaging operations.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='work_order', limit_choices_to={'product_type__in': ['FINISHED', 'INTERMEDIATE']})
@@ -610,7 +584,7 @@ class WorkOrder(models.Model):
     source_location = models.CharField(max_length=255, default='Main Warehouse', help_text="Warehouse location from which BOM materials are drawn and output is received.")
     is_inventory_updated = models.BooleanField(default=False, editable=False)    
     is_inventory_allocated = models.BooleanField(default=False, help_text="Flag indicating BOM expected stock has been reserved on IN_PROGRESS.")
-    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='DRAFT', db_index=True, help_text="State machine status of the work order run.")
+    status = models.CharField(max_length=30, choices=Status.choices, default=Status.DRAFT, db_index=True, help_text="State machine status of the work order run.")
 
     @property
     def id(self):
@@ -777,7 +751,7 @@ class WorkOrder(models.Model):
         if action_choice not in valid_choices:
             raise ValidationError(f"Invalid resolution choice '{action_choice}'. Must be one of {valid_choices}.")
 
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
         if current_status not in ['DRAFT', 'AWAITING_RESOLUTION']:
             raise ValidationError(
                 f"Cannot execute shortage resolution '{action_choice}': "
@@ -919,7 +893,7 @@ class WorkOrder(models.Model):
             elif self.product.product_type == 'FINISHED':
                 self.category = 'PACKAGING'
 
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
 
         # Date validation (applies generally)
         if self.production_end_date and self.production_start_date:
@@ -950,7 +924,7 @@ class WorkOrder(models.Model):
             # 4. Packaging Stage 2 parent bulk dependency validation
             is_packaging = (self.category == 'PACKAGING') or (self.product and self.product.product_type == 'FINISHED')
             if is_packaging and self.parent_work_order:
-                parent_status = (self.parent_work_order.status or '').upper().strip()
+                parent_status = self.parent_work_order.status or ''
                 if parent_status != 'COMPLETED':
                     errors['parent_work_order'] = (
                         f"Cannot start packaging: Linked parent bulk order #{self.parent_work_order.work_order_code} "
@@ -960,7 +934,7 @@ class WorkOrder(models.Model):
             # 5. Additional checks for COMPLETED status
             if current_status == 'COMPLETED':
                 if self.pk:
-                    incomplete_steps = self.instructions.exclude(status__iexact='COMPLETED').count()
+                    incomplete_steps = self.instructions.exclude(status='COMPLETED').count()
                     if incomplete_steps > 0:
                         errors['__all__'] = f"Cannot complete Work Order. There are still {incomplete_steps} incomplete instruction step(s)."
 
@@ -999,7 +973,7 @@ class WorkOrder(models.Model):
         - Bulk availability is checked inside the atomic block with locked inventory rows
           to eliminate TOCTOU race conditions between shortage detection and allocation.
         """
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
         if current_status not in ['PENDING', 'DRAFT', 'ON_HOLD_SHORTAGE', 'AWAITING_RESOLUTION', 'AWAITING_PROCUREMENT', 'READY_TO_START']:
             raise ValidationError(f"Cannot start production: Work order is already {self.status}.")
 
@@ -1090,7 +1064,7 @@ class WorkOrder(models.Model):
             if db_flags:
                 self.is_inventory_allocated, self.is_inventory_updated = db_flags
 
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
 
         # Early exit: nothing to do if already fully updated and not in a
         # state that requires incremental processing.
@@ -1484,10 +1458,12 @@ class WorkOrder(models.Model):
 
             # AUTO-GENERATE CODE & ASSIGN BOM
             if not self.work_order_code:
-                prefix = "WOC"
-                last_wo = WorkOrder.objects.filter(work_order_code__startswith=prefix).order_by('work_order_id').last()
-                new_seq = (int(last_wo.work_order_code.split('-')[-1]) + 1) if (last_wo and last_wo.work_order_code) else 1
-                self.work_order_code = f"{prefix}-{new_seq:04d}"
+                self.work_order_code = DocumentSequence.get_next_number(
+                    'WORK_ORDER',
+                    'WOC',
+                    period_format='',
+                    padding=4,
+                )
                 print(f"[LOG] Generated new Work Order Code: {self.work_order_code}", flush=True)
 
             if not self.bill_of_material and self.product:
@@ -1496,7 +1472,7 @@ class WorkOrder(models.Model):
                     self.bill_of_material = active_bom
                     print(f"[LOG] Auto-assigned Active BOM: {self.bill_of_material}", flush=True)
 
-            current_status = (self.status or '').upper().strip()
+            current_status = self.status or ''
             is_completed = (current_status == 'COMPLETED')
 
             print(f"[LOG] Raw Status: '{self.status}' | Normalized: '{current_status}' | Is Completed: {is_completed}", flush=True)
@@ -1523,7 +1499,7 @@ class WorkOrder(models.Model):
                 linked_pos = ProductionOrder.objects.filter(work_order=self)
                 print(f"[PRODUCTION ORDER SYNC] Found {linked_pos.count()} linked Production Order(s).", flush=True)
                 for po in linked_pos:
-                    po_status = (po.status or '').upper().strip()
+                    po_status = po.status or ''
                     update_fields = []
                     if is_completed and po_status != 'COMPLETED':
                         po.status = 'COMPLETED'
@@ -1605,6 +1581,53 @@ class BillOfMaterial(models.Model):
     def __str__(self):
         return self.name or f"BOM #{self.bom_id} ({self.product.name})"
 
+MAX_BOM_DEPTH = 10
+
+
+def assert_no_cycle(parent_product_id, component_product_id, exclude_bom_item_id=None):
+    """
+    Full DAG DFS check (ARCH-02):
+    1. Rejects direct and multi-hop circular dependencies when parent_product_id
+       is reachable downstream from component_product_id across any BOM.
+    2. Enforces MAX_BOM_DEPTH = 10 across downstream sub-assembly levels.
+    """
+    if parent_product_id is None or component_product_id is None:
+        return
+    if component_product_id == parent_product_id:
+        raise ValidationError({'component': 'This component creates a circular BOM.'})
+
+    # Cycle detection (exhaustive reachability with visited set)
+    stack = [component_product_id]
+    seen = set()
+    while stack:
+        current = stack.pop()
+        if current == parent_product_id:
+            raise ValidationError({'component': 'This component creates a circular BOM.'})
+        if current in seen:
+            continue
+        seen.add(current)
+        qs = BOMItem.objects.filter(bom__product_id=current)
+        if exclude_bom_item_id:
+            qs = qs.exclude(pk=exclude_bom_item_id)
+        stack.extend(qs.values_list('component_id', flat=True))
+
+    # Depth guard (parent -> component is depth 1; total depth must not exceed MAX_BOM_DEPTH)
+    depth_stack = [(component_product_id, 1, {parent_product_id, component_product_id})]
+    while depth_stack:
+        current, depth, path = depth_stack.pop()
+        if depth > MAX_BOM_DEPTH:
+            raise ValidationError({
+                'component': f"BOM nesting depth exceeds the maximum allowed limit of {MAX_BOM_DEPTH} levels."
+            })
+        qs = BOMItem.objects.filter(bom__product_id=current)
+        if exclude_bom_item_id:
+            qs = qs.exclude(pk=exclude_bom_item_id)
+        for child_id in qs.values_list('component_id', flat=True):
+            if child_id in path:
+                raise ValidationError({'component': 'This component creates a circular BOM.'})
+            depth_stack.append((child_id, depth + 1, path | {child_id}))
+
+
 # The ingredient going into the recipe
 class BOMItem(models.Model):
     bom_item_id = models.AutoField(primary_key=True)
@@ -1612,18 +1635,20 @@ class BOMItem(models.Model):
     component = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='used_in_boms', limit_choices_to={'product_type__in': ['RAW', 'INTERMEDIATE']}, help_text="A raw material, retail item or intermediate sub-assembly required for production.")
     # Quantity required to manufacture exactly ONE unit of the parent product
     quantity_required = models.DecimalField(max_digits=10, decimal_places=4, validators=[MinValueValidator(Decimal('0.0001'))], help_text="The precise amount needed to create 1 unit of the parent product.")
+
     def clean(self):
-        # Infinite Loop Prevention: A product cannot be an ingredient in its own recipe card!
-        if self.bom and self.component == self.bom.product:
-            raise ValidationError({
-                'component': f"Circular Dependency Error: '{self.component.name}' cannot be an ingredient in its own build recipe."
-            })
-        # DEEP NESTED LOOP CHECK. Checks if the component being added already relies on the parent product in its own BOM
-        if self.component.boms.filter(items__component=self.bom.product).exists():
-            raise ValidationError({
-                'component': f"Circular Dependency Detected: You are trying to add '{self.component.name}' here, "
-                             f"but '{self.component.name}' already requires '{self.bom.product.name}' in its own active BOM!"
-            })
+        super().clean()
+        parent_product_id = self.bom.product_id if self.bom_id else None
+        if parent_product_id and self.component_id:
+            assert_no_cycle(
+                parent_product_id,
+                self.component_id,
+                exclude_bom_item_id=self.pk,
+            )
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.quantity_required}x {self.component.name} inside {self.bom}"
@@ -1746,24 +1771,15 @@ class MaterialVarianceRecord(models.Model):
     notes = models.TextField(blank=True, help_text="Audit notes or breakdown for this variance record.")
 
     def save(self, *args, **kwargs):
-        if not self.variance_code:
-            prefix = "MVR"
-            last_rec = MaterialVarianceRecord.objects.filter(
-                variance_code__startswith=prefix
-            ).order_by('variance_id').last()
-
-            if last_rec and last_rec.variance_code:
-                try:
-                    last_seq = int(last_rec.variance_code.split('-')[-1])
-                    new_seq = last_seq + 1
-                except (ValueError, IndexError):
-                    new_seq = 1
-            else:
-                new_seq = 1
-
-            self.variance_code = f"{prefix}-{new_seq:04d}"
-
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if not self.variance_code:
+                self.variance_code = DocumentSequence.get_next_number(
+                    'MATERIAL_VARIANCE',
+                    'MVR',
+                    period_format='',
+                    padding=4,
+                )
+            super().save(*args, **kwargs)
 
     @classmethod
     def sync_from_material_line(cls, line):
@@ -1857,16 +1873,17 @@ class MaterialVarianceRecord(models.Model):
         return f"{code} [{run_type}] — {self.product.name} ({sign}{self.quantity_variance:.2f} units, ${self.financial_impact:.2f})"
 
 class ProductionOrder(models.Model):
-    STATUS_CHOICES = [
-        ('IN_PROGRESS', 'In Progress'),
-        ('ON_HOLD_SHORTAGE', 'On Hold (Stock Shortage)'),
-        ('PARTIALLY_RESOLVED', 'Partially Resolved'),
-        ('AWAITING_PROCUREMENT', 'Awaiting Procurement (POs Drafted)'),
-        ('READY_TO_START', 'Ready to Start (Stock Verified)'),
-        ('MRP_RESOLVED', 'MRP Resolved / Ready'),
-        ('COMPLETED', 'Completed'),
-        ('CANCELLED', 'Cancelled'),
-    ]
+    class Status(models.TextChoices):
+        IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+        ON_HOLD_SHORTAGE = 'ON_HOLD_SHORTAGE', 'On Hold (Stock Shortage)'
+        PARTIALLY_RESOLVED = 'PARTIALLY_RESOLVED', 'Partially Resolved'
+        AWAITING_PROCUREMENT = 'AWAITING_PROCUREMENT', 'Awaiting Procurement (POs Drafted)'
+        READY_TO_START = 'READY_TO_START', 'Ready to Start (Stock Verified)'
+        MRP_RESOLVED = 'MRP_RESOLVED', 'MRP Resolved / Ready'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    STATUS_CHOICES = Status.choices
     production_order_id = models.AutoField(primary_key=True)
     production_order_code = models.CharField(max_length=20, unique=True, editable=False, blank=True, null=True, help_text="System-generated unique production order code.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='production_runs', limit_choices_to={'product_type__in': ['FINISHED', 'INTERMEDIATE']})
@@ -1874,7 +1891,7 @@ class ProductionOrder(models.Model):
     employee = models.ManyToManyField('Employee', blank=True, related_name='production_runs', help_text="Employees assigned to this production run.")
     quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.01'))], help_text="Quantity to be produced in this specific run.")
     unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, validators=[MinValueValidator(Decimal('0.00'))], help_text="Manufacturing cost per unit for this specific batch.")
-    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='IN_PROGRESS', db_index=True)
+    status = models.CharField(max_length=30, choices=Status.choices, default=Status.IN_PROGRESS, db_index=True)
     notes = models.TextField(blank=True, null=True, help_text="Any issues or notes during this production run.")
 
     is_mrp_resolved = models.BooleanField(default=False, help_text="Indicates whether the MRP shortage evaluation for this production run has been locked/resolved.")
@@ -1891,14 +1908,14 @@ class ProductionOrder(models.Model):
 
     def update_mrp_resolution_state(self):
         """Aggregates child item resolution states to update macro ProductionOrder status."""
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
         old_is_mrp_resolved = self.is_mrp_resolved
         old_resolution_applied = self.resolution_applied
 
         if current_status in ['IN_PROGRESS', 'COMPLETED']:
             return
 
-        if self.work_order and (self.work_order.status or '').upper().strip() in ['IN_PROGRESS', 'COMPLETED']:
+        if self.work_order and self.work_order.status in ['IN_PROGRESS', 'COMPLETED']:
             return
 
         items = self.items.all()
@@ -1991,11 +2008,11 @@ class ProductionOrder(models.Model):
         Evaluates material requirements per BOM component and tracks independent shortages
         on ProductionOrderItem instances without corrupting existing resolution states.
         """
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
         if current_status in ['IN_PROGRESS', 'COMPLETED']:
             return
 
-        if self.work_order and (self.work_order.status or '').upper().strip() in ['IN_PROGRESS', 'COMPLETED']:
+        if self.work_order and self.work_order.status in ['IN_PROGRESS', 'COMPLETED']:
             return
 
         target_qty = self.quantity or Decimal('0.00')
@@ -2064,20 +2081,20 @@ class ProductionOrder(models.Model):
         Inventory output receipts and AVCO updates occur exclusively via stock.receive()
         inside ProductionReconciliationEngine (FIN-05, ARCH-07).
         """
-        if (self.status or '').upper().strip() != 'COMPLETED':
+        if self.status != 'COMPLETED':
             return
         return
 
     def clean(self):
         super().clean()
-        current_status = (self.status or '').upper().strip()
+        current_status = self.status or ''
 
         # PREVENT LINKING COMPLETED WORK ORDERS
         if self.work_order_id:
             try:
                 wo = self.work_order
                 if wo:
-                    wo_status = (wo.status or '').upper().strip()
+                    wo_status = wo.status or ''
                     is_new = self.pk is None
                     orig_wo_id = None
                     if not is_new and self.pk:
@@ -2098,8 +2115,6 @@ class ProductionOrder(models.Model):
         old_status = None
         if self.pk:
             old_status = ProductionOrder.objects.filter(pk=self.pk).values_list('status', flat=True).first()
-            if old_status:
-                old_status = old_status.upper().strip()
 
         is_now_in_progress = (current_status == 'IN_PROGRESS')
         was_in_progress = (old_status in ['IN_PROGRESS', 'COMPLETED'])
@@ -2151,29 +2166,9 @@ class ProductionOrder(models.Model):
     def save(self, *args, **kwargs):
         is_new = self.pk is None
 
-        # Auto-generate unique production order code if missing
-        if not self.production_order_code:
-            prefix = "POC"
-            last_po = ProductionOrder.objects.filter(
-                production_order_code__startswith=prefix
-            ).order_by('production_order_id').last()
-
-            if last_po and last_po.production_order_code:
-                try:
-                    last_num = int(last_po.production_order_code.replace(f"{prefix}-", ""))
-                    next_num = last_num + 1
-                except ValueError:
-                    next_num = 1
-            else:
-                next_num = 1
-
-            self.production_order_code = f"{prefix}-{next_num:04d}"
-
         old_status = None
         if not is_new and self.pk:
             old_status = ProductionOrder.objects.filter(pk=self.pk).values_list('status', flat=True).first()
-            if old_status:
-                old_status = old_status.upper().strip()
 
         is_transitioning_to_completed = (old_status != 'COMPLETED' and self.status == 'COMPLETED')
 
@@ -2185,6 +2180,14 @@ class ProductionOrder(models.Model):
             self.completed_at = None
 
         with transaction.atomic():
+            if not self.production_order_code:
+                self.production_order_code = DocumentSequence.get_next_number(
+                    'PRODUCTION_ORDER',
+                    'POC',
+                    period_format='',
+                    padding=4,
+                )
+
             super().save(*args, **kwargs)
 
             # Assign M2M Employees (Requires self.pk to exist)
@@ -2230,23 +2233,24 @@ class ProductionOrder(models.Model):
 
 
 class ProductionOrderItem(models.Model):
-    RESOLUTION_STATUS_CHOICES = [
-        ('NO_SHORTAGE', 'No Shortage / In Stock'),
-        ('UNRESOLVED', 'Unresolved Shortage'),
-        ('PO_DRAFTED', 'PO Drafted'),
-        ('OVERRIDDEN', 'Overridden / Authorized'),
-        ('DOWNSCALED', 'Downscaled Batch Target'),
-        ('RESOLVED', 'Resolved'),
-        ('CHILD_WO_CREATED', 'Sub-Assembly Work Order Spawned'),
-        ('HOLD_ACTIVE_RUN', 'Held for Active Floor Run'),
-    ]
+    class ResolutionStatus(models.TextChoices):
+        NO_SHORTAGE = 'NO_SHORTAGE', 'No Shortage / In Stock'
+        UNRESOLVED = 'UNRESOLVED', 'Unresolved Shortage'
+        PO_DRAFTED = 'PO_DRAFTED', 'PO Drafted'
+        OVERRIDDEN = 'OVERRIDDEN', 'Overridden / Authorized'
+        DOWNSCALED = 'DOWNSCALED', 'Downscaled Batch Target'
+        RESOLVED = 'RESOLVED', 'Resolved'
+        CHILD_WO_CREATED = 'CHILD_WO_CREATED', 'Sub-Assembly Work Order Spawned'
+        HOLD_ACTIVE_RUN = 'HOLD_ACTIVE_RUN', 'Held for Active Floor Run'
+
+    RESOLUTION_STATUS_CHOICES = ResolutionStatus.choices
 
     item_id = models.AutoField(primary_key=True)
     production_order = models.ForeignKey('ProductionOrder', on_delete=models.CASCADE, related_name='items')
     raw_material = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='production_order_items', limit_choices_to={'product_type__in': ['RAW', 'INTERMEDIATE']})
     planned_quantity = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
     shortage_quantity = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
-    resolution_status = models.CharField(max_length=30, choices=RESOLUTION_STATUS_CHOICES, default='UNRESOLVED', db_index=True)
+    resolution_status = models.CharField(max_length=30, choices=ResolutionStatus.choices, default=ResolutionStatus.UNRESOLVED, db_index=True)
     linked_purchase_order = models.ForeignKey('PurchaseOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='mrp_resolved_items')
     resolution_notes = models.TextField(blank=True, null=True)
     resolved_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='mrp_resolved_items')
@@ -2337,38 +2341,78 @@ class ProductionOrderItem(models.Model):
 
 
 class DocumentSequence(models.Model):
+    MODEL_FIELD_MAP = {
+        'SALES_ORDER': ('core', 'SalesOrder', 'order_number'),
+        'SALES_INVOICE': ('core', 'SalesInvoice', 'invoice_number'),
+        'CREDIT_NOTE': ('core', 'CreditNote', 'credit_note_number'),
+        'FINANCE_ENTRY': ('core', 'FinanceEntry', 'entry_code'),
+        'WORK_ORDER': ('core', 'WorkOrder', 'work_order_code'),
+        'PRODUCTION_ORDER': ('core', 'ProductionOrder', 'production_order_code'),
+        'SUPPLIER': ('core', 'Supplier', 'supplier_code'),
+        'EMPLOYEE': ('core', 'Employee', 'employee_code'),
+        'MATERIAL_VARIANCE': ('core', 'MaterialVarianceRecord', 'variance_code'),
+        'DISPATCH_RECORD': ('core', 'DispatchRecord', 'dispatch_code'),
+    }
+
     document_type = models.CharField(max_length=32, unique=True, help_text="Unique key for the document type (e.g. 'SALES_INVOICE', 'CREDIT_NOTE', 'SALES_ORDER').")
     prefix = models.CharField(max_length=16, help_text="Prefix used in generated codes (e.g. 'SINV', 'CN', 'SO').")
     last_sequence = models.PositiveIntegerField(default=0, help_text="Monotonically increasing sequence counter.")
 
     @classmethod
-    def get_next_number(cls, doc_type: str, default_prefix: str, target_date=None) -> str:
+    def _resolve_model_field(cls, doc_type: str):
+        if doc_type in cls.MODEL_FIELD_MAP:
+            return cls.MODEL_FIELD_MAP[doc_type]
+        if doc_type.startswith('WORK_ORDER_'):
+            return ('core', 'WorkOrder', 'work_order_code')
+        if doc_type.startswith('PURCHASE_ORDER'):
+            return ('core', 'PurchaseOrder', 'po_number')
+        if doc_type.startswith('PRODUCT'):
+            return ('core', 'Product', 'sku')
+        return None
+
+    @classmethod
+    def get_next_number(
+        cls,
+        doc_type: str,
+        default_prefix: str,
+        target_date=None,
+        period_format: str = '%Y%m',
+        padding: int = 4,
+        override_prefix: str = None,
+    ) -> str:
         """
-        Uses select_for_update() inside an atomic transaction to increment and
-        return formatted sequential strings: f"{prefix}-{year_month}-{seq:04d}".
-        Guarantees uniqueness by advancing past any pre-existing historical document numbers.
+        Savepoint-safe, row-locked sequential numbering (CON-01).
+        Uses bulk_create(..., ignore_conflicts=True) followed by select_for_update()
+        inside transaction.atomic() so concurrent callers never abort an outer
+        PostgreSQL transaction even on an unseeded document_type.
         """
         with transaction.atomic():
-            seq_obj, _ = cls.objects.select_for_update().get_or_create(
-                document_type=doc_type,
-                defaults={'prefix': default_prefix, 'last_sequence': 0}
+            cls.objects.bulk_create(
+                [cls(document_type=doc_type, prefix=default_prefix[:16], last_sequence=0)],
+                ignore_conflicts=True,
             )
+            seq_obj = cls.objects.select_for_update().get(document_type=doc_type)
+
             ref_date = target_date or timezone.now()
-            year_month = ref_date.strftime('%Y%m') if hasattr(ref_date, 'strftime') else timezone.now().strftime('%Y%m')
-            prefix = seq_obj.prefix or default_prefix
+            period_part = ''
+            if period_format:
+                period_part = (
+                    ref_date.strftime(period_format)
+                    if hasattr(ref_date, 'strftime')
+                    else timezone.now().strftime(period_format)
+                )
 
-            model_field_map = {
-                'SALES_ORDER': ('core', 'SalesOrder', 'order_number'),
-                'SALES_INVOICE': ('core', 'SalesInvoice', 'invoice_number'),
-                'CREDIT_NOTE': ('core', 'CreditNote', 'credit_note_number'),
-                'FINANCE_ENTRY': ('core', 'FinanceEntry', 'entry_code'),
-            }
-
-            model_info = model_field_map.get(doc_type)
+            prefix = override_prefix or seq_obj.prefix or default_prefix
+            model_info = cls._resolve_model_field(doc_type)
 
             while True:
                 seq_obj.last_sequence += 1
-                candidate = f"{prefix}-{year_month}-{seq_obj.last_sequence:04d}"
+                seq_part = f"{seq_obj.last_sequence:0{padding}d}"
+                candidate = (
+                    f"{prefix}-{period_part}-{seq_part}"
+                    if period_part
+                    else f"{prefix}-{seq_part}"
+                )
                 if model_info:
                     app_label, model_name, field_name = model_info
                     try:
@@ -2399,40 +2443,42 @@ class Customer(models.Model):
         return self.customer_name
 
 class SalesOrder(models.Model):
-    STATUS_CHOICES = [
-        ('draft', 'Draft'),
-        ('approved', 'Approved (Pending Fulfillment)'),
-        ('partially_dispatched', 'Partially Dispatched'),
-        ('completed', 'Completed'),
-        ('cancelled', 'Cancelled'),
-    ]
-    INVOICING_POLICY_CHOICES = [
-        ('ORDER_BASED', 'Invoice on Order Confirmation (Advance/Upfront)'),
-        ('DELIVERY_BASED', 'Invoice on Goods Dispatch (Post-Shipment)'),
-    ]
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        APPROVED = 'APPROVED', 'Approved (Pending Fulfillment)'
+        PARTIALLY_DISPATCHED = 'PARTIALLY_DISPATCHED', 'Partially Dispatched'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    class InvoicingPolicy(models.TextChoices):
+        ORDER_BASED = 'ORDER_BASED', 'Invoice on Order Confirmation (Advance/Upfront)'
+        DELIVERY_BASED = 'DELIVERY_BASED', 'Invoice on Goods Dispatch (Post-Shipment)'
+
+    STATUS_CHOICES = Status.choices
+    INVOICING_POLICY_CHOICES = InvoicingPolicy.choices
     
     order_number = models.CharField(max_length=50, unique=True, editable=False, blank=True)
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
     invoicing_policy = models.CharField(
         max_length=20,
-        choices=INVOICING_POLICY_CHOICES,
-        default='ORDER_BASED',
+        choices=InvoicingPolicy.choices,
+        default=InvoicingPolicy.ORDER_BASED,
         help_text="Controls whether invoices are generated upon order confirmation or upon physical dispatch."
     )
-    status = models.CharField(max_length=25, choices=STATUS_CHOICES, default='draft', editable=False, db_index=True, help_text="Automated state machine based on items and dispatch progress.")
+    status = models.CharField(max_length=25, choices=Status.choices, default=Status.DRAFT, editable=False, db_index=True, help_text="Automated state machine based on items and dispatch progress.")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def update_status(self, save=True):
         """
         Recalculates and updates Sales Order status automatically based on items and dispatch progress:
-        - If status is 'cancelled': preserve 'cancelled'.
-        - If no items or total_ordered == 0: 'draft'
-        - If items exist and total_dispatched == 0: 'approved'
-        - If 0 < total_dispatched < total_ordered: 'partially_dispatched'
-        - If total_dispatched >= total_ordered (> 0): 'completed'
+        - If status is 'CANCELLED': preserve 'CANCELLED'.
+        - If no items or total_ordered == 0: 'DRAFT'
+        - If items exist and total_dispatched == 0: 'APPROVED'
+        - If 0 < total_dispatched < total_ordered: 'PARTIALLY_DISPATCHED'
+        - If total_dispatched >= total_ordered (> 0): 'COMPLETED'
         """
-        if self.status == 'cancelled':
+        if self.status == self.Status.CANCELLED:
             return self.status
 
         if not self.pk:
@@ -2440,19 +2486,19 @@ class SalesOrder(models.Model):
 
         items = list(self.items.all())
         if not items:
-            new_status = 'draft'
+            new_status = self.Status.DRAFT
         else:
             total_ordered = sum(Decimal(str(item.quantity_ordered or 0)) for item in items)
             total_dispatched = sum(Decimal(str(item.quantity_dispatched or 0)) for item in items)
 
             if total_ordered <= Decimal('0.00'):
-                new_status = 'draft'
+                new_status = self.Status.DRAFT
             elif total_dispatched <= Decimal('0.00'):
-                new_status = 'approved'
+                new_status = self.Status.APPROVED
             elif total_dispatched < total_ordered:
-                new_status = 'partially_dispatched'
+                new_status = self.Status.PARTIALLY_DISPATCHED
             else:
-                new_status = 'completed'
+                new_status = self.Status.COMPLETED
 
         if self.status != new_status:
             self.status = new_status
@@ -2461,23 +2507,24 @@ class SalesOrder(models.Model):
         return new_status
 
     def save(self, *args, **kwargs):
-        # Auto-generate order number atomically via DocumentSequence
-        if not self.order_number:
-            self.order_number = DocumentSequence.get_next_number('SALES_ORDER', 'SO')
+        with transaction.atomic():
+            # Auto-generate order number atomically via DocumentSequence
+            if not self.order_number:
+                self.order_number = DocumentSequence.get_next_number('SALES_ORDER', 'SO')
 
-        super().save(*args, **kwargs)
+            super().save(*args, **kwargs)
 
-        if self.pk and self.status != 'cancelled':
-            self.update_status(save=True)
+            if self.pk and self.status != self.Status.CANCELLED:
+                self.update_status(save=True)
 
     def confirm_and_generate_invoice(self):
         """
-        Confirms the Sales Order (transitions to 'approved' if currently 'draft')
+        Confirms the Sales Order (transitions to 'APPROVED' if currently 'DRAFT')
         and generates an associated SalesInvoice with itemized lines if invoicing_policy is 'ORDER_BASED'.
         If 'DELIVERY_BASED', confirms the order without generating an upfront invoice.
         Idempotent: Re-calling on an already invoiced order returns the existing invoice without duplicate creations.
         """
-        if self.status == 'cancelled':
+        if self.status == self.Status.CANCELLED:
             raise ValidationError("Cannot confirm a cancelled Sales Order.")
 
         if not self.items.exists():
@@ -2491,14 +2538,14 @@ class SalesOrder(models.Model):
                 status__in=['DRAFT', 'POSTED', 'PARTIALLY_PAID', 'PAID']
             ).first()
             if existing_invoice:
-                if locked_so.status == 'draft':
-                    locked_so.status = 'approved'
-                    SalesOrder.objects.filter(pk=locked_so.pk).update(status='approved')
+                if locked_so.status == self.Status.DRAFT:
+                    locked_so.status = self.Status.APPROVED
+                    SalesOrder.objects.filter(pk=locked_so.pk).update(status=self.Status.APPROVED)
                 return existing_invoice
 
-            if locked_so.status == 'draft':
-                locked_so.status = 'approved'
-                SalesOrder.objects.filter(pk=locked_so.pk).update(status='approved')
+            if locked_so.status == self.Status.DRAFT:
+                locked_so.status = self.Status.APPROVED
+                SalesOrder.objects.filter(pk=locked_so.pk).update(status=self.Status.APPROVED)
 
             if locked_so.invoicing_policy == 'DELIVERY_BASED':
                 return None
@@ -2572,7 +2619,7 @@ class SalesOrderItem(models.Model):
 
     def update_dispatched_quantity(self):
         """Recalculates the exact sum of all related shipped/delivered dispatches from the ground truth."""
-        total = self.dispatch_records.filter(status__in=['shipped', 'delivered']).aggregate(
+        total = self.dispatch_records.filter(status__in=['SHIPPED', 'DELIVERED']).aggregate(
             total_dispatched=Sum('quantity_dispatched')
         )['total_dispatched'] or Decimal('0.00')
         
@@ -2599,20 +2646,21 @@ class SalesOrderItem(models.Model):
         return f"Item: {self.product.name} ({self.quantity_dispatched}/{self.quantity_ordered} Dispatched @ ${self.unit_price})"
 
 class DispatchRecord(models.Model):
-    STATUS_CHOICES = [
-        ('pending', 'Pending / Preparing'),
-        ('shipped', 'Shipped / In Transit'),
-        ('delivered', 'Delivered'),
-        ('cancelled', 'Cancelled'),
-    ]
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending / Preparing'
+        SHIPPED = 'SHIPPED', 'Shipped / In Transit'
+        DELIVERED = 'DELIVERED', 'Delivered'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    STATUS_CHOICES = Status.choices
     dispatch_id = models.AutoField(primary_key=True)  
     dispatch_code = models.CharField(max_length=30, unique=True, editable=False, blank=True, null=True, help_text="System-generated unique dispatch code (e.g. DISP-0001).")
     customer = models.ForeignKey('Customer', on_delete=models.PROTECT, related_name='dispatch_records', null=True, blank=True, help_text="Customer receiving this dispatch (must match Sales Order customer).")
-    sales_order_item = models.ForeignKey('SalesOrderItem', on_delete=models.PROTECT, related_name='dispatch_records', limit_choices_to={'sales_order__status__in': ['draft', 'approved', 'partially_dispatched']}, help_text="Only active, non-completed sales order items can be selected for dispatch.")
+    sales_order_item = models.ForeignKey('SalesOrderItem', on_delete=models.PROTECT, related_name='dispatch_records', limit_choices_to={'sales_order__status__in': ['DRAFT', 'APPROVED', 'PARTIALLY_DISPATCHED']}, help_text="Only active, non-completed sales order items can be selected for dispatch.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='dispatches', limit_choices_to={'product_type': 'FINISHED'}, help_text="Only finished goods can be selected for dispatch.")  
     quantity_dispatched = models.DecimalField(max_digits=10, decimal_places=2)
     dispatch_date = models.DateField(default=timezone.now, db_index=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     source_location = models.CharField(max_length=255, default='Main Warehouse', help_text="Warehouse location from which finished goods are dispatched.")
     delivery_date = models.DateField(blank=True, null=True, editable=False)
     is_stock_deducted = models.BooleanField(default=False, editable=False)
@@ -2631,7 +2679,7 @@ class DispatchRecord(models.Model):
 
             if so:
                 # 1. Disallow dispatching to completed or cancelled sales orders for new dispatches
-                if not self.pk and so.status in ['completed', 'cancelled']:
+                if not self.pk and so.status in ['COMPLETED', 'CANCELLED']:
                     raise ValidationError({
                         'sales_order_item': f"Cannot create dispatch for Sales Order #{so.order_number} because it has already been {so.get_status_display()}."
                     })
@@ -2653,8 +2701,8 @@ class DispatchRecord(models.Model):
         if not self.product or not self.quantity_dispatched or not self.sales_order_item:
             return
 
-        was_deducted_before = self._orig_status in ['shipped', 'delivered']
-        is_deducting_now = self.status in ['shipped', 'delivered']
+        was_deducted_before = self._orig_status in ['SHIPPED', 'DELIVERED']
+        is_deducting_now = self.status in ['SHIPPED', 'DELIVERED']
         
         if is_deducting_now:
             if was_deducted_before:
@@ -2682,27 +2730,10 @@ class DispatchRecord(models.Model):
         # Auto-populate product from Sales Order Item if missing
         if self.sales_order_item and self.sales_order_item.product and not self.product:
             self.product = self.sales_order_item.product
-        # Auto-generate unique dispatch code if missing
-        if not self.dispatch_code:
-            prefix = "DISP"
-            latest = DispatchRecord.objects.filter(
-                dispatch_code__startswith=prefix
-            ).order_by('-dispatch_code').first()
-
-            if latest and latest.dispatch_code:
-                try:
-                    last_seq = int(latest.dispatch_code.split('-')[-1])
-                    new_seq = last_seq + 1
-                except (ValueError, IndexError):
-                    new_seq = 1
-            else:
-                new_seq = 1
-
-            self.dispatch_code = f"{prefix}-{new_seq:04d}"
 
         # Status Automation & Stock Deductions
-        was_deducted_before = self._orig_status in ['shipped', 'delivered']
-        is_deducting_now = self.status in ['shipped', 'delivered']
+        was_deducted_before = self._orig_status in ['SHIPPED', 'DELIVERED']
+        is_deducting_now = self.status in ['SHIPPED', 'DELIVERED']
 
         becoming_deducted = is_deducting_now and not was_deducted_before
         leaving_deducted = not is_deducting_now and was_deducted_before
@@ -2710,9 +2741,9 @@ class DispatchRecord(models.Model):
 
         if is_deducting_now:
             self.is_stock_deducted = True
-            if self.status == 'delivered' and not self.delivery_date:
+            if self.status == self.Status.DELIVERED and not self.delivery_date:
                 self.delivery_date = timezone.now().date()
-            elif self.status != 'delivered':
+            elif self.status != self.Status.DELIVERED:
                 self.delivery_date = None
         else:
             self.is_stock_deducted = False
@@ -2721,6 +2752,14 @@ class DispatchRecord(models.Model):
         self.full_clean()
 
         with transaction.atomic():
+            if not self.dispatch_code:
+                self.dispatch_code = DocumentSequence.get_next_number(
+                    'DISPATCH_RECORD',
+                    'DISP',
+                    period_format='',
+                    padding=4,
+                )
+
             super().save(*args, **kwargs)
 
             if becoming_deducted:
@@ -2805,7 +2844,7 @@ class DispatchRecord(models.Model):
     def _sync_parent_order_status(self):
         total_shipped = DispatchRecord.objects.filter(
             sales_order_item=self.sales_order_item,
-            status__in=['shipped', 'delivered']
+            status__in=['SHIPPED', 'DELIVERED']
         ).aggregate(total=Sum('quantity_dispatched'))['total'] or Decimal('0.00')
         
         sales_order_item = self.sales_order_item
@@ -2836,14 +2875,15 @@ class DispatchRecord(models.Model):
         return f"{code}{status_str} — {self.quantity_dispatched}x {self.product.name}{date_str}"
 
 class SalesInvoice(models.Model):
-    STATUS_CHOICES = [
-        ('DRAFT', 'Draft'),
-        ('POSTED', 'Posted/Issued'),
-        ('PARTIALLY_PAID', 'Partially Paid'),
-        ('PAID', 'Paid'),
-        ('CREDITED', 'Credited'),
-        ('CANCELLED', 'Cancelled'),
-    ]
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        POSTED = 'POSTED', 'Posted/Issued'
+        PARTIALLY_PAID = 'PARTIALLY_PAID', 'Partially Paid'
+        PAID = 'PAID', 'Paid'
+        CREDITED = 'CREDITED', 'Credited'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    STATUS_CHOICES = Status.choices
     invoice_id = models.AutoField(primary_key=True)
     invoice_number = models.CharField(max_length=255, unique=True, editable=False, blank=True, help_text="Unique identifier for the invoice. Auto-generated.")
     sales_order = models.ForeignKey(SalesOrder, on_delete=models.PROTECT, null=True, blank=True, related_name='invoices', help_text="Originating sales order.")
@@ -2854,7 +2894,7 @@ class SalesInvoice(models.Model):
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), help_text="Net invoice amount before taxes.")
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), help_text="Total tax assessed on this invoice.")
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, editable=False, default=Decimal('0.00'), help_text="Grand total (Subtotal + Tax).")
-    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='DRAFT', db_index=True)
+    status = models.CharField(max_length=30, choices=Status.choices, default=Status.DRAFT, db_index=True)
 
     def clean(self):  
         super().clean()     
@@ -2952,7 +2992,7 @@ class SalesInvoice(models.Model):
         elif paid > Decimal('0.00'):
             new_status = 'PARTIALLY_PAID'
         else:
-            new_status = 'DRAFT' if self.status in ['DRAFT', 'Unpaid', 'POSTED'] else self.status
+            new_status = 'DRAFT' if self.status in ['DRAFT', 'POSTED'] else self.status
 
         if self.status != new_status:
             self.status = new_status
@@ -3007,17 +3047,18 @@ class SalesInvoiceLine(models.Model):
         return f"Invoice Line: {self.product.name} ({self.quantity} @ ${self.unit_price})"
 
 class CreditNote(models.Model):
-    STATUS_CHOICES = [
-        ('DRAFT', 'Draft'),
-        ('POSTED', 'Posted'),
-        ('REFUNDED', 'Refunded'),
-    ]
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        POSTED = 'POSTED', 'Posted'
+        REFUNDED = 'REFUNDED', 'Refunded'
+
+    STATUS_CHOICES = Status.choices
     credit_note_id = models.AutoField(primary_key=True)
     credit_note_number = models.CharField(max_length=64, unique=True, editable=False, blank=True)
     invoice = models.ForeignKey('SalesInvoice', on_delete=models.SET_NULL, null=True, blank=True, related_name='credit_notes')
     customer = models.ForeignKey('Customer', on_delete=models.PROTECT, related_name='credit_notes', null=True, blank=True)
     issue_date = models.DateField(default=timezone.now, db_index=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT', db_index=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT, db_index=True)
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
@@ -3146,11 +3187,12 @@ class SalesInvoicePayments(models.Model):
         if inv and inv.pk:
             inv.update_payment_status(save=True)
 class PurchaseInvoice(models.Model):
-    STATUS_CHOICES = [
-        ('PAID', 'Paid'),
-        ('UNPAID', 'Unpaid'),
-        ('PARTIAL', 'Partially Paid'),
-    ]   
+    class Status(models.TextChoices):
+        PAID = 'PAID', 'Paid'
+        UNPAID = 'UNPAID', 'Unpaid'
+        PARTIAL = 'PARTIAL', 'Partially Paid'
+
+    STATUS_CHOICES = Status.choices
     invoice_id = models.AutoField(primary_key=True)
     invoice_number = models.CharField(max_length=50, unique=True, null=True, blank=True, help_text="Unique identifier for the purchase invoice from the supplier.")
     supplier = models.ForeignKey('Supplier', on_delete=models.PROTECT, related_name='purchase_invoices')
@@ -3158,7 +3200,7 @@ class PurchaseInvoice(models.Model):
     invoice_date = models.DateField(default=timezone.now, db_index=True)
     total_amount = models.DecimalField(max_digits=10, decimal_places=2, editable=False, default=Decimal('0.00'))
 
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='UNPAID', db_index=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.UNPAID, db_index=True)
     paid_date = models.DateField(null=True, blank=True, editable=False, help_text="Date when this invoice was fully settled.")
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -3283,18 +3325,19 @@ class PurchasePayment(models.Model):
             invoice.update_payment_status()
 
 class Return(models.Model):
-    STATUS_TYPE_CHOICES = [
-         ('PENDING', 'Pending Inspection'),
-         ('APPROVED', 'Approved'),
-         ('REJECTED', 'Rejected'),
-    ]
+    class QualityControlStatus(models.TextChoices):
+        PENDING = 'PENDING', 'Pending Inspection'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    STATUS_TYPE_CHOICES = QualityControlStatus.choices
     return_id = models.AutoField(primary_key=True)
     dispatch = models.ForeignKey('DispatchRecord', on_delete=models.CASCADE)
     customer = models.ForeignKey('Customer', on_delete=models.CASCADE) 
     quantity_returned = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))], help_text="Quantity returned must be a positive amount greater than zero.")
     reason_for_return = models.TextField(max_length=255, default='No reason provided')
     
-    quality_control_status = models.CharField(max_length=255, choices=STATUS_TYPE_CHOICES, default='PENDING')
+    quality_control_status = models.CharField(max_length=255, choices=QualityControlStatus.choices, default=QualityControlStatus.PENDING)
     return_warehouse_location = models.CharField(max_length=255, default='Main Warehouse')
 
     def clean(self):

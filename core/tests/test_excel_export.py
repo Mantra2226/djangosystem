@@ -145,7 +145,7 @@ class ExcelExportEngineTestCase(TestCase):
         # Sales Order & Dispatch
         self.sales_order = SalesOrder.objects.create(
             customer=self.customer,
-            status='approved'
+            status='APPROVED'
         )
         self.so_item = SalesOrderItem.objects.create(
             sales_order=self.sales_order,
@@ -158,7 +158,7 @@ class ExcelExportEngineTestCase(TestCase):
             sales_order_item=self.so_item,
             product=self.finished_prod,
             quantity_dispatched=Decimal('20.00'),
-            status='delivered',
+            status='DELIVERED',
             dispatch_date=timezone.now().date()
         )
 

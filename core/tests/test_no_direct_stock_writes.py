@@ -101,7 +101,7 @@ class FIN08ReturnCeilingTest(TestCase):
             contact_info='ceiling@example.com',
             shipping_address='Industrial Area',
         )
-        so = SalesOrder.objects.create(customer=customer, status='approved')
+        so = SalesOrder.objects.create(customer=customer, status='APPROVED')
         soi = SalesOrderItem.objects.create(
             sales_order=so,
             product=fg,
@@ -112,7 +112,7 @@ class FIN08ReturnCeilingTest(TestCase):
             sales_order_item=soi,
             product=fg,
             quantity_dispatched=Decimal('10.00'),
-            status='delivered',
+            status='DELIVERED',
             source_location='Main Warehouse',
         )
 
@@ -241,3 +241,49 @@ class CON06AtomicCompletionRollbackTest(TestCase):
         wo.refresh_from_db()
         self.assertEqual(wo.status, 'IN_PROGRESS')
         self.assertFalse(wo.is_inventory_updated)
+
+
+class Step22And23InvariantsTest(TestCase):
+    """Step 2.2 & 2.3 invariants: seeded sequence rollover (max + 1) and MAX_BOM_DEPTH = 10."""
+
+    def test_seeded_document_sequence_emits_max_plus_one(self):
+        from core.models import DocumentSequence, Supplier
+
+        DocumentSequence.objects.update_or_create(
+            document_type='SUPPLIER',
+            defaults={'prefix': 'SUP', 'last_sequence': 41},
+        )
+        sup = Supplier.objects.create(
+            name='Post-Seed Supplier',
+            contact_info='seed@factory.local',
+        )
+        self.assertEqual(sup.supplier_code, 'SUP-0042')
+
+    def test_bom_depth_above_ten_raises_validation_error(self):
+        from core.models import MAX_BOM_DEPTH
+        from core.services.mrp_services import explode_material_requirements
+        from core.tests.factories import BOMItemFactory, IntermediateProductFactory
+
+        # Build an 11-hop chain: P0 -> P1 -> ... -> P11 (11 > MAX_BOM_DEPTH = 10)
+        nodes = [IntermediateProductFactory() for _ in range(MAX_BOM_DEPTH + 2)]
+        boms = [BillOfMaterialFactory(product=p) for p in nodes[:-1]]
+
+        # Connect P1 -> P2 -> ... -> P11 (depth 10 from P1, valid)
+        for idx in range(1, len(boms)):
+            BOMItemFactory(
+                bom=boms[idx],
+                component=nodes[idx + 1],
+                quantity_required=Decimal('1.0000'),
+            )
+
+        # Adding P0 -> P1 creates depth 11 (> MAX_BOM_DEPTH = 10) and must fail
+        with self.assertRaises(ValidationError):
+            BOMItemFactory(
+                bom=boms[0],
+                component=nodes[1],
+                quantity_required=Decimal('1.0000'),
+            )
+
+        # Explosion routine also enforces MAX_BOM_DEPTH when depth exceeds 10
+        with self.assertRaises(ValidationError):
+            explode_material_requirements(nodes[1], depth=1)

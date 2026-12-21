@@ -106,7 +106,7 @@ class CreditNoteAutoGenerationTests(TestCase):
         so1 = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so1,
@@ -141,7 +141,7 @@ class CreditNoteAutoGenerationTests(TestCase):
         so2 = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so2,
@@ -191,14 +191,14 @@ class CreditNoteAutoGenerationTests(TestCase):
             defaults={'quantity_available': Decimal('50.00')}
         )
 
-        so = SalesOrder.objects.create(customer=self.customer, invoicing_policy='ORDER_BASED', status='approved')
+        so = SalesOrder.objects.create(customer=self.customer, invoicing_policy='ORDER_BASED', status='APPROVED')
         so_item = SalesOrderItem.objects.create(sales_order=so, product=self.product, quantity_ordered=Decimal("3.00"), unit_price=Decimal("1000.00"))
         dispatch = DispatchRecord.objects.create(
             sales_order_item=so_item,
             product=self.product,
             customer=self.customer,
             quantity_dispatched=Decimal("3.00"),
-            status='delivered'
+            status='DELIVERED'
         )
 
         # 3. Create Return for 2 units ($2,000 value), QC status PENDING

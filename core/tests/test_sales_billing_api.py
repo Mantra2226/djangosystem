@@ -125,7 +125,7 @@ class SalesBillingAPITests(APITestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -140,7 +140,7 @@ class SalesBillingAPITests(APITestCase):
 
         self.assertIn('sales_order', data)
         self.assertIn('invoice', data)
-        self.assertEqual(data['sales_order']['status'], 'approved')
+        self.assertEqual(data['sales_order']['status'], 'APPROVED')
 
         inv_data = data['invoice']
         self.assertIsNotNone(inv_data)
@@ -162,7 +162,7 @@ class SalesBillingAPITests(APITestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='DELIVERY_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
@@ -175,7 +175,7 @@ class SalesBillingAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.data
 
-        self.assertEqual(data['sales_order']['status'], 'approved')
+        self.assertEqual(data['sales_order']['status'], 'APPROVED')
         self.assertIsNone(data['invoice'])
         self.assertEqual(SalesInvoice.objects.filter(sales_order=so).count(), 0)
 
@@ -401,7 +401,7 @@ class SalesBillingAPITests(APITestCase):
         so = SalesOrder.objects.create(
             customer=self.customer,
             invoicing_policy='ORDER_BASED',
-            status='draft'
+            status='DRAFT'
         )
         SalesOrderItem.objects.create(
             sales_order=so,
