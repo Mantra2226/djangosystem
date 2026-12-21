@@ -159,15 +159,15 @@ class ConcurrencyLockingTestCase(TestCase):
             f"Oil allocated should be 11.25 after WO1, got {self.oil_inv.quantity_allocated}"
         )
 
-        # === Execute WO2: Should be intercepted by shortage gate ===
+        # === Execute WO2: Should transition atomically to ON_HOLD_SHORTAGE ===
         # WO2 requires 50.00 kg CaCO3 but only 40.00 available
-        with self.assertRaises(ValidationError) as ctx:
-            wo2.start_production()
+        success2, _ = wo2.start_production()
+        self.assertFalse(success2)
 
-        # Verify WO2 did NOT allocate anything (atomic rollback)
+        # Verify WO2 did NOT allocate anything (atomic rollback) and entered ON_HOLD_SHORTAGE
         wo2.refresh_from_db()
-        self.assertNotEqual(wo2.status, 'IN_PROGRESS',
-                            "WO2 should NOT have entered IN_PROGRESS")
+        self.assertEqual(wo2.status, 'ON_HOLD_SHORTAGE',
+                         "WO2 should transition to ON_HOLD_SHORTAGE on raw material shortfall")
         self.assertFalse(wo2.is_inventory_allocated,
                          "WO2 should NOT have allocated inventory")
 
@@ -277,8 +277,8 @@ class ConcurrencyLockingTestCase(TestCase):
             status='DRAFT',
         )
 
-        with self.assertRaises(ValidationError):
-            wo.start_production()
+        success, _ = wo.start_production()
+        self.assertFalse(success)
 
         # Verify NOTHING was allocated — atomic rollback
         self.caco3_inv.refresh_from_db()
@@ -302,6 +302,7 @@ class ConcurrencyLockingTestCase(TestCase):
         )
 
         wo.refresh_from_db()
+        self.assertEqual(wo.status, 'ON_HOLD_SHORTAGE')
         self.assertFalse(wo.is_inventory_allocated)
 
     def test_inventory_never_goes_negative_under_exhaustion(self):
@@ -346,8 +347,10 @@ class ConcurrencyLockingTestCase(TestCase):
             status='DRAFT',
         )
 
-        with self.assertRaises(ValidationError):
-            wo2.start_production()
+        success2, _ = wo2.start_production()
+        self.assertFalse(success2)
+        wo2.refresh_from_db()
+        self.assertEqual(wo2.status, 'ON_HOLD_SHORTAGE')
 
         self.caco3_inv.refresh_from_db()
         self.assertGreaterEqual(

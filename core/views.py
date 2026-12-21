@@ -657,39 +657,36 @@ class WorkOrderViewSet(mixins.ListModelMixin,
             delta = quantity_actual - deducted
 
             if delta != Decimal('0.00'):
-                raw_inv, _ = Inventory.objects.select_for_update().get_or_create(
-                    product=line.component,
-                    defaults={'quantity_available': Decimal('0.00'), 'quantity_allocated': Decimal('0.00')}
-                )
-
-                if delta > Decimal('0.00'):
-                    # Deduct from allocation pool first if available, otherwise from available pool
-                    if raw_inv.quantity_allocated >= delta:
-                        raw_inv.quantity_allocated -= delta
+                from core.services import stock
+                target_location = work_order.source_location or 'Main Warehouse'
+                wo_ref = work_order.work_order_code or f"WO-{work_order.pk}"
+                try:
+                    if delta > Decimal('0.00'):
+                        notes = f"Shop-Floor API consumption: deducted {delta} units for Work Order #{work_order.pk} ({line.component.name})"
+                        stock.consume_reserved(
+                            line.component,
+                            target_location,
+                            delta,
+                            reference=wo_ref,
+                            work_order=work_order,
+                            notes=notes,
+                        )
                     else:
-                        excess = delta - raw_inv.quantity_allocated
-                        raw_inv.quantity_allocated = Decimal('0.00')
-                        raw_inv.quantity_available -= excess
-                    trans_type = 'PRODUCTION_CONSUMPTION'
-                    trans_qty = -delta
-                    notes = f"Shop-Floor API consumption: deducted {delta} units for Work Order #{work_order.pk} ({line.component.name})"
-                else:
-                    # Refund abs(delta) back to inventory.quantity_available
-                    refund = abs(delta)
-                    raw_inv.quantity_available += refund
-                    trans_type = 'ADJUSTMENT_IN'
-                    trans_qty = refund
-                    notes = f"Shop-Floor API consumption: refunded {refund} units for Work Order #{work_order.pk} ({line.component.name})"
-
-                raw_inv.save(update_fields=['quantity_available', 'quantity_allocated'])
-
-                StockTransaction.objects.create(
-                    product=line.component,
-                    quantity=trans_qty,
-                    transaction_type=trans_type,
-                    work_order=work_order,
-                    notes=notes
-                )
+                        refund = abs(delta)
+                        notes = f"Shop-Floor API consumption: refunded {refund} units for Work Order #{work_order.pk} ({line.component.name})"
+                        stock.adjust(
+                            line.component,
+                            target_location,
+                            refund,
+                            reference=wo_ref,
+                            work_order=work_order,
+                            notes=notes,
+                        )
+                except stock.InsufficientStock as exc:
+                    return Response(
+                        {"detail": str(exc)},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
                 line.deducted_quantity = (line.deducted_quantity or Decimal('0.00')) + delta
 

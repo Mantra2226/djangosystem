@@ -5,9 +5,9 @@ Calculates real-time manufacturing, inventory valuation, and commercial billing 
 for the Glass Putty Manufacturing Command Center admin index page.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django.utils import timezone
-from django.db.models import Sum
+from django.db.models import DecimalField, F, Sum
 from .models import WorkOrder, ProductionOrder, Inventory, SalesInvoice, FinanceEntry, Product
 
 
@@ -30,11 +30,13 @@ def dashboard_callback(request, context):
     ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
     
     # 4. Total Warehouse Inventory Valuation
-    all_inventories = Inventory.objects.select_related('product').all()
-    total_warehouse_valuation = sum(
-        (inv.total_valuation for inv in all_inventories),
-        Decimal('0.00')
-    )
+    raw_warehouse_valuation = Inventory.objects.aggregate(
+        total=Sum(
+            F('quantity_available') * F('unit_cost'),
+            output_field=DecimalField(max_digits=18, decimal_places=4),
+        )
+    )['total'] or Decimal('0.00')
+    total_warehouse_valuation = raw_warehouse_valuation.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     
     # 5. Outstanding Accounts Receivable
     open_invoices = SalesInvoice.objects.filter(status__in=['POSTED', 'PARTIALLY_PAID']).prefetch_related('sales_payments')

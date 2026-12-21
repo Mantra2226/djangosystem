@@ -68,7 +68,8 @@ class ProductionReconciliationEngine:
                 'message': "Already reconciled. No action taken."
             }
 
-        from core.models import Inventory, StockTransaction, ProductionOrder
+        from core.models import ProductionOrder
+        from core.services import stock
         from core.services.logging_service import log_execution_event
 
         summary = {
@@ -88,41 +89,33 @@ class ProductionReconciliationEngine:
                 # =========================================================================
                 # Refresh and lock WorkOrder
                 locked_wo = work_order.__class__.objects.select_for_update().get(pk=work_order.pk)
+                target_location = locked_wo.source_location or 'Main Warehouse'
+                wo_ref = locked_wo.work_order_code or f"WO-{locked_wo.pk}"
                 
                 # Ensure material lines exist (sync from active BOM if needed)
                 locked_wo.sync_material_lines()
                 material_lines = list(locked_wo.material_lines.select_related('component').all())
 
-                # Gather all product IDs: all BOM / packaging components + finished product
-                product_ids = set()
+                # Gather all products: all BOM / packaging components + finished product
+                products_to_lock = []
                 for line in material_lines:
                     if line.component_id:
-                        product_ids.add(line.component_id)
+                        products_to_lock.append(line.component)
 
                 if locked_wo.product_id:
-                    product_ids.add(locked_wo.product_id)
+                    products_to_lock.append(locked_wo.product)
 
-                # Sort product IDs ascending to eliminate deadlock risks across concurrent runs
-                sorted_product_ids = sorted(product_ids)
+                # Ensure missing rows safely (ON CONFLICT DO NOTHING) and lock in ascending Inventory_id (pk) order
+                locked_by_pid = stock.lock_inventories(products_to_lock, location=target_location)
+                locked_by_key = {
+                    (inv.product_id, inv.location): inv
+                    for inv in locked_by_pid.values()
+                }
 
-                # Acquire exclusive row locks on all required Inventory rows
-                locked_inventories = {}
-                existing_inventories = Inventory.objects.select_for_update().filter(product_id__in=sorted_product_ids)
-                for inv in existing_inventories:
-                    locked_inventories[inv.product_id] = inv
-
-                # Create inventory records for any missing products
-                for pid in sorted_product_ids:
-                    if pid not in locked_inventories:
-                        new_inv = Inventory.objects.create(
-                            product_id=pid,
-                            quantity_available=Decimal('0.00'),
-                            quantity_allocated=Decimal('0.00'),
-                        )
-                        new_inv = Inventory.objects.select_for_update().get(pk=new_inv.pk)
-                        locked_inventories[pid] = new_inv
-
-                logger.debug(f"[RECONCILIATION] Acquired exclusive atomic row locks on {len(sorted_product_ids)} inventory rows for Work Order #{locked_wo.pk} ({locked_wo.work_order_code}). Product IDs: {sorted_product_ids}")
+                logger.debug(
+                    f"[RECONCILIATION] Acquired exclusive atomic row locks on {len(locked_by_key)} "
+                    f"inventory rows at '{target_location}' for Work Order #{locked_wo.pk} ({locked_wo.work_order_code})."
+                )
 
                 # =========================================================================
                 # INVARIANT 3: MULTI-MATERIAL COMPLETENESS VERIFICATION
@@ -150,9 +143,9 @@ class ProductionReconciliationEngine:
                 # =========================================================================
                 for line in material_lines:
                     comp = line.component
-                    raw_inv = locked_inventories.get(comp.pk)
+                    raw_inv = locked_by_key.get((comp.pk, target_location))
                     if not raw_inv:
-                        raise ProductionReconciliationError(f"Inventory record missing for component '{comp.name}'.")
+                        raise ProductionReconciliationError(f"Inventory record missing for component '{comp.name}' at '{target_location}'.")
 
                     actual_qty = line.quantity_actual
                     if actual_qty is None or actual_qty == Decimal('0.00'):
@@ -176,25 +169,15 @@ class ProductionReconciliationEngine:
                     delta = actual_qty - already_deducted
 
                     if delta > Decimal('0.00'):
-                        old_alloc = raw_inv.quantity_allocated
-                        old_avail = raw_inv.quantity_available
-
-                        if raw_inv.quantity_allocated >= delta:
-                            raw_inv.quantity_allocated -= delta
-                        else:
-                            excess = delta - raw_inv.quantity_allocated
-                            raw_inv.quantity_allocated = Decimal('0.00')
-                            raw_inv.quantity_available -= excess
-
-                        raw_inv.save(update_fields=['quantity_available', 'quantity_allocated'])
-
-                        st = StockTransaction.objects.create(
-                            product=comp,
-                            quantity=-delta,
-                            transaction_type='PRODUCTION_CONSUMPTION',
+                        st = stock.consume_reserved(
+                            comp,
+                            target_location,
+                            delta,
+                            reference=wo_ref,
                             work_order=locked_wo,
-                            notes=f"Production reconciliation deduction of {delta} {comp.unit_of_measurement or 'units'} for Work Order #{locked_wo.pk} ({comp.name})"
+                            notes=f"Production reconciliation deduction of {delta} {comp.unit_of_measurement or 'units'} for Work Order #{locked_wo.pk} ({comp.name})",
                         )
+                        raw_inv.refresh_from_db()
 
                         line.deducted_quantity = actual_qty
                         line.save(update_fields=['deducted_quantity'])
@@ -216,17 +199,22 @@ class ProductionReconciliationEngine:
                 # =========================================================================
                 for line in material_lines:
                     comp = line.component
-                    raw_inv = locked_inventories.get(comp.pk)
+                    raw_inv = locked_by_key.get((comp.pk, target_location))
                     already_deducted = line.deducted_quantity or Decimal('0.00')
                     allocated_qty = line.quantity_allocated or Decimal('0.00')
 
                     residual_allocated = max(Decimal('0.00'), allocated_qty - already_deducted)
                     if residual_allocated > Decimal('0.00') and raw_inv:
+                        raw_inv.refresh_from_db()
                         released = min(residual_allocated, raw_inv.quantity_allocated)
                         if released > Decimal('0.00'):
-                            raw_inv.quantity_allocated -= released
-                            raw_inv.quantity_available += released
-                            raw_inv.save(update_fields=['quantity_available', 'quantity_allocated'])
+                            stock.release(
+                                comp,
+                                target_location,
+                                released,
+                                reference=wo_ref,
+                            )
+                            raw_inv.refresh_from_db()
 
                             summary['released_allocations'].append({
                                 'component_id': comp.pk,
@@ -239,7 +227,8 @@ class ProductionReconciliationEngine:
                 # =========================================================================
                 if finished_qty > Decimal('0.00') and locked_wo.product:
                     finished_prod = locked_wo.product
-                    finished_inv = locked_inventories.get(finished_prod.pk)
+                    finished_inv = locked_by_key.get((finished_prod.pk, target_location))
+                    finished_inv.refresh_from_db()
                     old_qty = finished_inv.quantity_available or Decimal('0.00')
                     current_cost = finished_inv.unit_cost or Decimal('0.00')
 
@@ -247,26 +236,20 @@ class ProductionReconciliationEngine:
                     # INVARIANT 7: SCRAP-ADJUSTED AVCO UNIT COST & DOWNSTREAM CASCADE
                     # =========================================================================
                     # Factor in scrap variance: Total material consumed value / effective good yield
-                    batch_unit_cost = (total_material_cost / finished_qty).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if finished_qty > 0 else Decimal('0.00')
+                    batch_unit_cost = (total_material_cost / finished_qty).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if finished_qty > Decimal('0.00') else Decimal('0.00')
 
-                    # Weighted Average Moving Cost (AVCO)
-                    total_qty_after = old_qty + finished_qty
-                    if total_qty_after > Decimal('0.00'):
-                        new_avco = ((old_qty * current_cost) + (finished_qty * batch_unit_cost)) / total_qty_after
-                        finished_inv.unit_cost = new_avco.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-                    else:
-                        finished_inv.unit_cost = batch_unit_cost
-
-                    finished_inv.quantity_available = old_qty + finished_qty
-                    finished_inv.save(update_fields=['quantity_available', 'unit_cost'])
-
-                    st_output = StockTransaction.objects.create(
-                        product=finished_prod,
-                        quantity=finished_qty,
-                        transaction_type='PRODUCTION_OUTPUT',
+                    finished_inv = stock.receive(
+                        finished_prod,
+                        target_location,
+                        finished_qty,
+                        batch_unit_cost,
+                        reference=wo_ref,
+                        movement='PRODUCTION_OUTPUT',
                         work_order=locked_wo,
-                        notes=f"Production output of {finished_qty} {finished_prod.unit_of_measurement or 'units'} from Work Order #{locked_wo.pk} (AVCO: ${finished_inv.unit_cost:,.2f})"
+                        notes=f"Production output of {finished_qty} {finished_prod.unit_of_measurement or 'units'} from Work Order #{locked_wo.pk} (Batch Unit Cost: ${batch_unit_cost:,.2f})",
+                        trigger_resume=True,
                     )
+                    st_output = finished_inv._last_transaction
 
                     summary['finished_good_output'] = {
                         'product_id': finished_prod.pk,

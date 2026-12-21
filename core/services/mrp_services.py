@@ -592,55 +592,86 @@ def resolve_intermediate_hold_active(production_order, component_id, active_po=N
 def check_and_auto_resume_on_hold_orders(product=None):
     """
     Scans ProductionOrders currently in ON_HOLD_SHORTAGE, PARTIALLY_RESOLVED, or AWAITING_PROCUREMENT.
-    Re-evaluates physical inventory against planned quantities for PO_DRAFTED items.
-    If physical unallocated inventory is now sufficient, updates item resolution_status = 'NO_SHORTAGE'.
-    If all items are satisfied, order status automatically transitions to READY_TO_START / MRP_RESOLVED.
+    Re-evaluates physical inventory against planned quantities for PO_DRAFTED items using
+    select_for_update(skip_locked=True) per order and logs unexpected errors outside rolled-back blocks.
     """
-    target_orders = ProductionOrder.objects.filter(
+    target_qs = ProductionOrder.objects.filter(
         status__in=['ON_HOLD_SHORTAGE', 'PARTIALLY_RESOLVED', 'AWAITING_PROCUREMENT']
     )
     if product:
-        target_orders = target_orders.filter(
+        target_qs = target_qs.filter(
             work_order__bill_of_material__items__component=product
         ).distinct()
 
+    candidate_ids = list(target_qs.order_by('pk').values_list('pk', flat=True))
     resumed_orders = []
-    for po in target_orders:
-        with transaction.atomic():
-            # Check PO_DRAFTED items for physical goods arrival
-            for item in po.items.filter(resolution_status='PO_DRAFTED'):
-                available_unallocated = Inventory.objects.filter(
-                    product=item.raw_material
-                ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
-                if available_unallocated >= item.planned_quantity:
-                    item.resolution_status = 'NO_SHORTAGE'
-                    item.shortage_quantity = Decimal('0.00')
-                    item.save(update_fields=['resolution_status', 'shortage_quantity'])
-
-            # Re-evaluate MRP shortages (preserves saved resolutions)
-            po.evaluate_mrp()
-            po.update_mrp_resolution_state()
-            po.refresh_from_db()
-
-            if po.status in ['READY_TO_START', 'MRP_RESOLVED'] and not po.has_unresolved_shortages:
-                resume_note = f"[MRP AUTO-RESUMED] Stock sufficiency verified. Order status transitioned to {po.get_status_display()}."
-                po.notes = f"{po.notes or ''}\n{resume_note}".strip()
-                po.save(update_fields=['notes'])
-                resumed_orders.append(po)
-
-                log_execution_event(
-                    process_type='AUTO_RESUME',
-                    message=f"Stock replenishment verified. Auto-resumed Production Order {po.production_order_code or po.pk} to {po.get_status_display()}.",
-                    level='INFO',
-                    details={
-                        'production_order_id': po.pk,
-                        'production_order_code': po.production_order_code,
-                        'new_status': po.status,
-                        'resolution_applied': po.resolution_applied,
-                    },
-                    production_order=po,
-                    work_order=po.work_order
+    for pk in candidate_ids:
+        po_ref = None
+        try:
+            with transaction.atomic():
+                po = (
+                    ProductionOrder.objects.select_for_update(skip_locked=True)
+                    .filter(
+                        pk=pk,
+                        status__in=['ON_HOLD_SHORTAGE', 'PARTIALLY_RESOLVED', 'AWAITING_PROCUREMENT'],
+                    )
+                    .first()
                 )
+                if po is None:
+                    continue
+                po_ref = po
+
+                target_loc = 'Main Warehouse'
+                if po.work_order_id and getattr(po, 'work_order', None):
+                    target_loc = getattr(po.work_order, 'source_location', None) or 'Main Warehouse'
+
+                # Check PO_DRAFTED items for physical goods arrival
+                for item in po.items.filter(resolution_status='PO_DRAFTED'):
+                    available_unallocated = Inventory.objects.filter(
+                        product=item.raw_material,
+                        location=target_loc,
+                    ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
+                    if available_unallocated >= item.planned_quantity:
+                        item.resolution_status = 'NO_SHORTAGE'
+                        item.shortage_quantity = Decimal('0.00')
+                        item.save(update_fields=['resolution_status', 'shortage_quantity'])
+
+                # Re-evaluate MRP shortages (preserves saved resolutions)
+                po.evaluate_mrp()
+                po.update_mrp_resolution_state()
+                po.refresh_from_db()
+
+                if po.status in ['READY_TO_START', 'MRP_RESOLVED'] and not po.has_unresolved_shortages:
+                    resume_note = f"[MRP AUTO-RESUMED] Stock sufficiency verified. Order status transitioned to {po.get_status_display()}."
+                    po.notes = f"{po.notes or ''}\n{resume_note}".strip()
+                    po.save(update_fields=['notes'])
+                    resumed_orders.append(po)
+
+                    log_execution_event(
+                        process_type='AUTO_RESUME',
+                        message=f"Stock replenishment verified. Auto-resumed Production Order {po.production_order_code or po.pk} to {po.get_status_display()}.",
+                        level='INFO',
+                        details={
+                            'production_order_id': po.pk,
+                            'production_order_code': po.production_order_code,
+                            'new_status': po.status,
+                            'resolution_applied': po.resolution_applied,
+                        },
+                        production_order=po,
+                        work_order=po.work_order
+                    )
+        except Exception as exc:
+            log_execution_event(
+                process_type='AUTO_RESUME',
+                message=f"Failed to auto-resume held ProductionOrder #{pk}: {exc}",
+                level='ERROR',
+                details={
+                    'production_order_id': pk,
+                    'error': str(exc),
+                    'error_type': exc.__class__.__name__,
+                },
+                production_order=po_ref,
+            )
 
     return resumed_orders
 

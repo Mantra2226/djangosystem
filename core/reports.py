@@ -9,8 +9,8 @@ Provides consolidated analytical data calculation engines for:
 5. Accounts Receivable (A/R) and Accounts Payable (A/P) Aging Reports
 """
 
-from decimal import Decimal
-from django.db.models import Sum, F, Count, Q, Avg
+from decimal import Decimal, ROUND_HALF_UP
+from django.db.models import DecimalField, Sum, F, Count, Q, Avg
 from django.utils import timezone
 from datetime import timedelta
 from .models import (
@@ -186,14 +186,17 @@ def get_inventory_health_and_otif_report():
     Calculates Inventory Health, Low-Stock Alerts, and Supplier OTIF (On-Time In-Full) Delivery %.
     """
     inventory_items = Inventory.objects.select_related('product', 'product__supplier').all()
-    
-    total_valuation = Decimal('0.00')
+
+    raw_total_valuation = Inventory.objects.aggregate(
+        total=Sum(
+            F('quantity_available') * F('unit_cost'),
+            output_field=DecimalField(max_digits=18, decimal_places=4),
+        )
+    )['total'] or Decimal('0.00')
+    total_valuation = raw_total_valuation.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
     low_stock_items = []
 
     for inv in inventory_items:
-        val = (inv.quantity_available or Decimal('0.00')) * (inv.unit_cost or Decimal('0.00'))
-        total_valuation += val
-
         # Reorder threshold alert (stock <= 10 units)
         if inv.quantity_available <= Decimal('10.00'):
             low_stock_items.append({

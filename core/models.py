@@ -7,7 +7,7 @@ from django.core.exceptions import ValidationError, ObjectDoesNotExist
 from decimal import Decimal, ROUND_HALF_UP
 from django.utils.text import slugify
 from django.core.validators import MinValueValidator
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.apps import apps
 from django.conf import settings
@@ -116,16 +116,10 @@ class Product(models.Model):
         self.full_clean()  # Ensure validation is performed before saving
         super().save(*args, **kwargs) 
            
-        # If the product is a finished good and it was not previously completed, create an inventory record for it 
+        # If the product is a finished good and it was not previously completed, ensure a Main Warehouse inventory row exists
         if self.product_type == 'FINISHED' and not previously_completed:
-                inventory_item, created = Inventory.objects.get_or_create(
-                    product=self,
-                    location='Main Warehouse',
-                    defaults={'quantity_available': Decimal('0.00')}
-                )
-                if not created:
-                    inventory_item.quantity_available = Decimal('0.00')
-                    inventory_item.save()
+            from core.services import stock
+            stock.ensure_inventory(self, location='Main Warehouse')
     # Essential for making dropdown menus and lists readable in the dashboard
     def __str__(self):
         return f"{self.name} ({self.get_product_type_display()}) - SKU: {self.sku}" 
@@ -360,38 +354,29 @@ class ProcurementOrder(models.Model):
 
             # Adjust inventory stock and log transaction if delivered quantity changed
             if qty_delta != Decimal('0.00') and self.product:
+                from core.services import stock
                 target_location = self.delivery_location or 'Main Warehouse'
-                inventory_item, _ = Inventory.objects.select_for_update().get_or_create(
-                    product=self.product,
-                    location=target_location,
-                    defaults={
-                        'quantity_available': Decimal('0.00'),
-                        'unit_cost': self.price_per_unit
-                    }
-                )
-                # Pulls figures directly from the target inventory row for AVCO calculation
-                current_total_qty = inventory_item.quantity_available
-                current_cost = inventory_item.unit_cost
-                total_qty_after = current_total_qty + qty_delta
-
-                if total_qty_after > 0:
-                    # AVCO calculation
-                    new_weighted_cost = (
-                        (current_total_qty * current_cost) + (qty_delta * self.price_per_unit)
-                    ) / total_qty_after
-                    inventory_item.unit_cost = new_weighted_cost.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-
-                inventory_item.quantity_available += qty_delta
-                inventory_item.save()
-                # Safe supplier reference for stock transaction
                 supplier_name = self.supplier.name if self.supplier else "Unassigned Supplier"
-                sign = "+" if qty_delta > 0 else ""
-                StockTransaction.objects.create(
-                    product=self.product,
-                    quantity=qty_delta,
-                    transaction_type='RECEIPT',
-                    notes=f"Stock adjustment of {sign}{qty_delta} units via Procurement Order #{self.procurement_order_id} from {supplier_name}."
-                )
+                ref = f"PROC-{self.procurement_order_id}"
+                if qty_delta > Decimal('0.00'):
+                    stock.receive(
+                        self.product,
+                        target_location,
+                        qty_delta,
+                        self.price_per_unit,
+                        reference=ref,
+                        notes=f"Stock adjustment of +{qty_delta} units via Procurement Order #{self.procurement_order_id} from {supplier_name}.",
+                        trigger_resume=True,
+                    )
+                else:
+                    stock.deduct(
+                        self.product,
+                        target_location,
+                        -qty_delta,
+                        reference=ref,
+                        movement='SUPPLIER_RETURN',
+                        notes=f"Supplier return / cancellation of {qty_delta} units via Procurement Order #{self.procurement_order_id} from {supplier_name}.",
+                    )
 
             # Sync linked PurchaseOrder(s) received quantities & status
             if self.purchase_order:
@@ -413,20 +398,15 @@ class ProcurementOrder(models.Model):
     def delete(self, *args, **kwargs):
         with transaction.atomic():
             po = self.purchase_order
-            if self.status == 'DELIVERED' and self.product:
-                inventory_item = Inventory.objects.select_for_update().filter(
-                    product=self.product,
-                    location=self.delivery_location or 'Main Warehouse'
-                ).first()
-                if inventory_item:
-                    inventory_item.quantity_available -= self.quantity
-                    inventory_item.save()
-
-                StockTransaction.objects.create(
-                    product=self.product,
-                    quantity=-self.quantity,
-                    transaction_type='ADJUSTMENT',
-                    notes=f"Rollback of -{self.quantity} units due to deletion of Procurement Order #{self.procurement_order_id}."
+            if self.status == 'DELIVERED' and self.product and self.quantity > Decimal('0.00'):
+                from core.services import stock
+                stock.deduct(
+                    self.product,
+                    self.delivery_location or 'Main Warehouse',
+                    self.quantity,
+                    reference=f"PROC-DEL-{self.procurement_order_id}",
+                    movement='SUPPLIER_RETURN',
+                    notes=f"Rollback of -{self.quantity} units due to deletion of Procurement Order #{self.procurement_order_id}.",
                 )
 
             super().delete(*args, **kwargs)
@@ -440,36 +420,44 @@ class ProcurementOrder(models.Model):
 class Inventory(models.Model):
     Inventory_id = models.AutoField(primary_key=True) 
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='stock')   
-    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, validators=[MinValueValidator(Decimal('0.00'))], help_text="Moving weighted average cost calculated from delivered procurements.")
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Moving weighted average cost calculated from delivered procurements.")
     quantity_available = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), db_index=True, validators=[MinValueValidator(Decimal('0.00'))], help_text="Unreserved stock physically available for new production orders. Cannot drop below zero.")
-    quantity_allocated = models.DecimalField(max_digits=12, decimal_places=4, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Stock reserved for active Work Orders currently IN_PROGRESS.")
+    quantity_allocated = models.DecimalField(max_digits=12, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Stock reserved for active Work Orders currently IN_PROGRESS.")
     location = models.CharField(max_length=255, default='Main Warehouse') 
     last_updated = models.DateTimeField(auto_now=True)
-    valuation = models.DecimalField(max_digits=10, decimal_places=2, editable=False, blank=True)
 
     @property
     def total_valuation(self):
         """Calculates total inventory valuation based on current moving average cost."""
-        return self.quantity_available * self.unit_cost
+        qty = self.quantity_available or Decimal('0.00')
+        cost = self.unit_cost or Decimal('0.00')
+        return (qty * cost).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     class Meta:
         # Prevents duplicate tracking entries for the exact same material in the exact same warehouse room
         unique_together = ('product', 'location')
         verbose_name_plural = "Inventory"
-    # valuation is calculated based on quantity available and cost per unit of the raw material
-    def save(self, *args, **kwargs):
-        if self.quantity_available and self.unit_cost:
-            raw_valuation = self.quantity_available * self.unit_cost
-            self.valuation = raw_valuation.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        else:
-            self.valuation = Decimal('0.00')
-        super().save(*args, **kwargs)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity_available__gte=Decimal('0.00')),
+                name='inv_available_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity_allocated__gte=Decimal('0.0000')),
+                name='inv_allocated_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_cost__gte=Decimal('0.00')),
+                name='inv_unit_cost_non_negative',
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.product.sku} - {self.location}: {self.quantity_available} (Valued at ${self.valuation})"
+        return f"{self.product.sku} - {self.location}: {self.quantity_available} (Valued at ${self.total_valuation})"
 class StockTransaction(models.Model):
     TRANSACTION_TYPE_CHOICES = [
         ('RECEIPT', 'Goods Receipt (Supplier Purchase)'),
+        ('SUPPLIER_RETURN', 'Supplier Return / Delivery Cancellation'),
         ('PRODUCTION_OUTPUT', 'Production Output (Finished Goods)'),
         ('PRODUCTION_CONSUMPTION', 'Material Consumption (BOM Use)'),
         ('SHIPMENT', 'Customer Shipment (Sales Order)'),
@@ -477,10 +465,12 @@ class StockTransaction(models.Model):
     ]
     transaction_id = models.AutoField(primary_key=True)
     product = models.ForeignKey('Product', on_delete=models.CASCADE, related_name='stock_transactions')
+    location = models.CharField(max_length=255, default='Main Warehouse', db_index=True)
     work_order = models.ForeignKey('WorkOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_transactions')
     dispatch_record = models.ForeignKey('DispatchRecord', on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_transactions')
     quantity = models.DecimalField(max_digits=10, decimal_places=2, help_text="Use positive numbers for stock additions, negative numbers for deductions.")
     transaction_type = models.CharField(max_length=30, choices=TRANSACTION_TYPE_CHOICES)
+    reference = models.CharField(max_length=128, blank=True, default='', help_text="External or internal document reference.")
     # Generic references to link this transaction back to the system document that caused it
     notes = models.TextField(blank=True, help_text="Reason for adjustment, operator name, etc.")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -617,6 +607,7 @@ class WorkOrder(models.Model):
     scrap_reason = models.CharField(max_length=255, blank=True, default='')
     production_start_date = models.DateField(null=True, blank=True, db_index=True)
     production_end_date = models.DateTimeField(null=True, blank=True, editable=False, help_text="Automatically captured when work order status turns to Completed.")
+    source_location = models.CharField(max_length=255, default='Main Warehouse', help_text="Warehouse location from which BOM materials are drawn and output is received.")
     is_inventory_updated = models.BooleanField(default=False, editable=False)    
     is_inventory_allocated = models.BooleanField(default=False, help_text="Flag indicating BOM expected stock has been reserved on IN_PROGRESS.")
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='DRAFT', db_index=True, help_text="State machine status of the work order run.")
@@ -683,16 +674,28 @@ class WorkOrder(models.Model):
             
         # Only issue a save request if an actual status boundary change occurs
         if self.status != new_status:
-            self.status = new_status
-            super(WorkOrder, self).save(update_fields=['status'])
-            if new_status == 'COMPLETED':
-                from .models import ProductionOrder
-                for po in ProductionOrder.objects.filter(work_order=self):
-                    if po.status != 'COMPLETED':
-                        po.status = 'COMPLETED'
-                        po.save()
-                self.sync_child_packaging_expectations()
-                self.process_inventory()
+            old_status = self.status
+            old_end_date = self.production_end_date
+            try:
+                with transaction.atomic():
+                    self.status = new_status
+                    update_fields = ['status']
+                    if new_status == 'COMPLETED' and not self.production_end_date:
+                        self.production_end_date = timezone.now()
+                        update_fields.append('production_end_date')
+                    super(WorkOrder, self).save(update_fields=update_fields)
+                    if new_status == 'COMPLETED':
+                        self.process_inventory()
+                        from .models import ProductionOrder
+                        for po in ProductionOrder.objects.filter(work_order=self):
+                            if po.status != 'COMPLETED':
+                                po.status = 'COMPLETED'
+                                po.save()
+                        self.sync_child_packaging_expectations()
+            except Exception:
+                self.status = old_status
+                self.production_end_date = old_end_date
+                raise
 
     def check_bulk_availability(self):
         """
@@ -729,8 +732,10 @@ class WorkOrder(models.Model):
         required_qty = (target_qty * qty_req_per_unit).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
         from .models import Inventory
+        target_location = self.source_location or 'Main Warehouse'
         available_stock = Inventory.objects.filter(
-            product=intermediate_product
+            product=intermediate_product,
+            location=target_location,
         ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
 
         shortfall = max(Decimal('0.00'), required_qty - available_stock)
@@ -787,11 +792,10 @@ class WorkOrder(models.Model):
             active_bom = self.bill_of_material or (self.product.boms.filter(is_active=True).first() if self.product else None)
             intermediate_item = active_bom.items.filter(component__product_type='INTERMEDIATE').first() if active_bom else None
 
+            target_location = self.source_location or 'Main Warehouse'
             if intermediate_item:
-                from .models import Inventory
-                locked_bulk_inv = Inventory.objects.select_for_update().filter(
-                    product=intermediate_item.component
-                ).first()
+                from core.services import stock
+                locked_bulk_inv = stock.locked_inventory(intermediate_item.component, location=target_location)
                 locked_available = locked_bulk_inv.quantity_available if locked_bulk_inv else Decimal('0.00')
             else:
                 locked_bulk_inv = None
@@ -834,6 +838,7 @@ class WorkOrder(models.Model):
                     product=intermediate_product,
                     bill_of_material=bulk_bom,
                     production_start_date=self.production_start_date or timezone.now().date(),
+                    source_location=target_location,
                     status='IN_PROGRESS',
                     quantity_produced=shortfall
                 )
@@ -960,17 +965,25 @@ class WorkOrder(models.Model):
                         errors['__all__'] = f"Cannot complete Work Order. There are still {incomplete_steps} incomplete instruction step(s)."
 
                 if not self.is_inventory_updated:
+                    target_location = self.source_location or 'Main Warehouse'
                     for line in self.material_lines.all():
                         from .models import Inventory
-                        available_stock = Inventory.objects.filter(
-                            product=line.component
-                        ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
+                        inv_row = Inventory.objects.filter(
+                            product=line.component,
+                            location=target_location,
+                        ).first()
+                        total_on_hand = (
+                            (inv_row.quantity_available or Decimal('0.00'))
+                            + (inv_row.quantity_allocated or Decimal('0.0000'))
+                        ) if inv_row else Decimal('0.00')
 
                         actual_used = line.quantity_actual or Decimal('0.00')
-                        if available_stock < actual_used:
+                        already_deducted = line.deducted_quantity or Decimal('0.00')
+                        remaining_needed = max(Decimal('0.00'), actual_used - already_deducted)
+                        if total_on_hand < remaining_needed:
                             errors['__all__'] = (
                                 f"Cannot complete Work Order. Insufficient stock for raw material: {line.component.name}. "
-                                f"Actual required: {actual_used}, Available in warehouse: {available_stock}."
+                                f"Actual required: {actual_used}, Available in warehouse: {total_on_hand}."
                             )
 
         if errors:
@@ -998,11 +1011,13 @@ class WorkOrder(models.Model):
 
         # TWO-TIER PHYSICAL PROCUREMENT GATE:
         # Check that PO_DRAFTED / CHILD_WO_CREATED / HOLD_ACTIVE_RUN items have physically arrived in unallocated warehouse inventory
+        target_location = self.source_location or 'Main Warehouse'
         for po in ProductionOrder.objects.filter(work_order=self):
             unverified_items = []
             for item in po.items.filter(resolution_status__in=['PO_DRAFTED', 'CHILD_WO_CREATED', 'HOLD_ACTIVE_RUN']):
                 available_unallocated = Inventory.objects.filter(
-                    product=item.raw_material
+                    product=item.raw_material,
+                    location=target_location,
                 ).aggregate(total=Sum('quantity_available'))['total'] or Decimal('0.00')
                 if available_unallocated < item.planned_quantity:
                     unverified_items.append(
@@ -1024,30 +1039,31 @@ class WorkOrder(models.Model):
             self.status = old_status
             raise
 
-        # Reset status back to old_status prior to shortage check and state save
+        # Reset status back to old_status prior to atomic reservation and state save
         self.status = old_status
 
-        with transaction.atomic():
-            # Check for intermediate bulk shortage (packaging orders) INSIDE atomic block
-            # so the availability snapshot is consistent with the allocation that follows.
-            availability = self.check_bulk_availability()
-            if availability.get('has_shortfall'):
+        from core.services import stock
+        try:
+            with transaction.atomic():
+                self.status = 'IN_PROGRESS'
+                super().save(update_fields=['status'])
+                for po in ProductionOrder.objects.filter(work_order=self):
+                    po.lock_mrp_resolution(pathway_name='INITIAL_STOCK_ALLOCATION')
+                    po.status = 'IN_PROGRESS'
+                    po.save(update_fields=['is_mrp_resolved', 'resolution_applied', 'resolved_at', 'status'])
+                self.process_inventory()
+        except stock.InsufficientStock as exc:
+            self.is_inventory_allocated = False
+            if exc.product is not None and getattr(exc.product, 'product_type', None) == 'INTERMEDIATE':
                 self.status = 'AWAITING_RESOLUTION'
                 super().save(update_fields=['status'])
-                from .models import ProductionOrder
-                for po in ProductionOrder.objects.filter(work_order=self):
-                    po.status = 'ON_HOLD_SHORTAGE'
-                    po.save(update_fields=['status'])
+                ProductionOrder.objects.filter(work_order=self).update(status='ON_HOLD_SHORTAGE')
                 return (False, "Bulk shortage detected. Moved to Awaiting Resolution.")
 
-            self.status = 'IN_PROGRESS'
+            self.status = 'ON_HOLD_SHORTAGE'
             super().save(update_fields=['status'])
-            from .models import ProductionOrder
-            for po in ProductionOrder.objects.filter(work_order=self):
-                po.lock_mrp_resolution(pathway_name='INITIAL_STOCK_ALLOCATION')
-                po.status = 'IN_PROGRESS'
-                po.save(update_fields=['is_mrp_resolved', 'resolution_applied', 'resolved_at', 'status'])
-            self.process_inventory()
+            ProductionOrder.objects.filter(work_order=self).update(status='ON_HOLD_SHORTAGE')
+            return (False, f"Material shortage detected ({exc}). Moved to On Hold (Shortage).")
 
         return (True, "Work order started successfully and stock allocated.")
 
@@ -1124,74 +1140,61 @@ class WorkOrder(models.Model):
                         }
 
                 if allocation_plan:
-                    # Step 2: Sort component IDs for deterministic lock ordering (prevents deadlocks)
-                    sorted_ids = sorted(allocation_plan.keys())
-                    print(f"   [LOCK ORDER] Acquiring row locks in deterministic order: {sorted_ids}", flush=True)
+                    from core.services import stock
+                    target_location = self.source_location or 'Main Warehouse'
+                    wo_ref = self.work_order_code or f"WO-{self.pk}"
 
-                    # Step 3: Acquire exclusive locks on ALL required inventory rows in one query
-                    locked_inventories = {}
-                    existing_locked = Inventory.objects.select_for_update().filter(
-                        product_id__in=sorted_ids
+                    # Acquire exclusive row locks in deterministic ascending Inventory_id (pk) order
+                    locked_inventories = stock.lock_inventories(
+                        [p['component'] for p in allocation_plan.values()],
+                        location=target_location,
                     )
-                    for inv in existing_locked:
-                        locked_inventories[inv.product_id] = inv
+                    ordered_locked_rows = sorted(locked_inventories.values(), key=lambda i: i.pk)
 
-                    # Create inventory records for any missing components (rare but safe)
-                    for comp_id in sorted_ids:
-                        if comp_id not in locked_inventories:
-                            new_inv = Inventory.objects.create(
-                                product_id=comp_id,
-                                quantity_available=Decimal('0.00'),
-                                quantity_allocated=Decimal('0.00'),
-                            )
-                            # Re-acquire with lock
-                            locked_inventories[comp_id] = Inventory.objects.select_for_update().get(pk=new_inv.pk)
-
-                    # Step 4: PRE-FLIGHT GATE - Check ALL components have sufficient stock
-                    #         before mutating any row. Prevents partial allocations.
-                    #         Supervisor authorized OVERRIDDEN items bypass this physical pre-flight gate.
                     overridden_product_ids = set()
                     from .models import ProductionOrder
                     for po in ProductionOrder.objects.filter(work_order=self):
                         for item in po.items.filter(resolution_status='OVERRIDDEN'):
                             overridden_product_ids.add(item.raw_material_id)
 
-                    shortage_errors = []
-                    for comp_id in sorted_ids:
+                    # While holding all component locks, surface intermediate bulk shortages first
+                    # so packaging runs consistently classify intermediate bulk shortfalls.
+                    for inv in ordered_locked_rows:
+                        comp_id = inv.product_id
                         if comp_id in overridden_product_ids:
                             continue
                         plan = allocation_plan[comp_id]
-                        inv = locked_inventories[comp_id]
-                        if inv.quantity_available < plan['required_qty']:
-                            shortage_errors.append(
-                                f"Insufficient stock for '{plan['component'].name}': "
-                                f"Available={inv.quantity_available}, Required={plan['required_qty']}."
+                        if plan['component'].product_type == 'INTERMEDIATE' and inv.quantity_available < plan['required_qty']:
+                            raise stock.InsufficientStock(
+                                f"Insufficient stock for '{plan['component'].name}' at {target_location}: "
+                                f"Available={inv.quantity_available}, Required={plan['required_qty']}.",
+                                product=plan['component'],
+                                location=target_location,
+                                required=plan['required_qty'],
+                                available=inv.quantity_available,
                             )
 
-                    if shortage_errors:
-                        raise ValidationError(
-                            " | ".join(shortage_errors) + " Please restock before starting production."
-                        )
-
-                    # Step 5: ATOMIC ALLOCATION - All pre-flight checks passed, mutate all rows
                     allocated_components = []
-                    for comp_id in sorted_ids:
+                    for inv in ordered_locked_rows:
+                        comp_id = inv.product_id
                         plan = allocation_plan[comp_id]
-                        inv = locked_inventories[comp_id]
                         old_avail = inv.quantity_available
                         old_alloc = inv.quantity_allocated
 
                         alloc_qty = plan['required_qty']
                         if comp_id in overridden_product_ids:
-                            alloc_qty = min(inv.quantity_available, plan['required_qty'])
+                            alloc_qty = min(old_avail, plan['required_qty'])
 
-                        inv.quantity_available -= alloc_qty
-                        inv.quantity_allocated += alloc_qty
-                        inv.save(update_fields=['quantity_available', 'quantity_allocated'])
+                        updated_inv = stock.reserve(
+                            plan['component'],
+                            target_location,
+                            alloc_qty,
+                            reference=wo_ref,
+                        )
 
                         print(f"   [OK] [RESERVED ALLOCATION] Component: '{plan['component'].name}'", flush=True)
                         print(f"      Allocated Quantity for Current Line: {plan['required_qty']} units (Formula: {plan['per_unit_req']} BOM Req/unit x {target_qty} Target Batch Qty)", flush=True)
-                        print(f"      Inventory Shift -> Available: {old_avail} => {inv.quantity_available} | Allocated: {old_alloc} => {inv.quantity_allocated}", flush=True)
+                        print(f"      Inventory Shift -> Available: {old_avail} => {updated_inv.quantity_available} | Allocated: {old_alloc} => {updated_inv.quantity_allocated}", flush=True)
 
                         # Itemize other active Work Orders holding reservations for this component
                         prior_active_lines = WorkOrderMaterialLine.objects.filter(
@@ -1219,8 +1222,8 @@ class WorkOrder(models.Model):
                             'unit_req': float(plan['per_unit_req']),
                             'allocated_qty': float(alloc_qty),
                             'inventory_shift': {
-                                'available': {'before': float(old_avail), 'after': float(inv.quantity_available)},
-                                'allocated': {'before': float(old_alloc), 'after': float(inv.quantity_allocated)},
+                                'available': {'before': float(old_avail), 'after': float(updated_inv.quantity_available)},
+                                'allocated': {'before': float(old_alloc), 'after': float(updated_inv.quantity_allocated)},
                             },
                             'competing_allocations': competing_allocations,
                         })
@@ -1290,42 +1293,39 @@ class WorkOrder(models.Model):
                     print(f"   Line '{line.component.name}': Allocated Qty={allocated_qty} | Actual Consumed={actual_qty} | Already Deducted={already_deducted} | Delta={delta}", flush=True)
 
                     if delta != Decimal('0.00'):
+                        from core.services import stock
+                        target_location = self.source_location or 'Main Warehouse'
+                        wo_ref = self.work_order_code or f"WO-{self.pk}"
+
                         phase2_net_delta += delta
                         if actual_qty > allocated_qty:
                             phase2_has_overconsumption = True
 
-                        raw_inv, _ = Inventory.objects.select_for_update().get_or_create(
-                            product=line.component,
-                            defaults={'quantity_available': Decimal('0.00'), 'quantity_allocated': Decimal('0.00')}
-                        )
-
-                        old_alloc = raw_inv.quantity_allocated
-                        old_avail = raw_inv.quantity_available
+                        raw_inv_before = stock.locked_inventory(line.component, target_location)
+                        old_alloc = raw_inv_before.quantity_allocated
+                        old_avail = raw_inv_before.quantity_available
+                        notes = f"Stock change of {-delta} units for Work Order #{self.pk} ({line.component.name})"
 
                         if delta > Decimal('0.00'):
-                            # Deduct from allocation pool first if available, otherwise from available pool
-                            if raw_inv.quantity_allocated >= delta:
-                                raw_inv.quantity_allocated -= delta
-                            else:
-                                excess = delta - raw_inv.quantity_allocated
-                                raw_inv.quantity_allocated = Decimal('0.00')
-                                raw_inv.quantity_available -= excess
-                            trans_type = 'PRODUCTION_CONSUMPTION'
+                            st = stock.consume_reserved(
+                                line.component,
+                                target_location,
+                                delta,
+                                reference=wo_ref,
+                                work_order=self,
+                                notes=notes,
+                            )
                         else:
-                            # Return stock back if actual consumption was reduced
-                            raw_inv.quantity_available += (-delta)
-                            trans_type = 'ADJUSTMENT'
+                            st = stock.adjust(
+                                line.component,
+                                target_location,
+                                -delta,
+                                reference=wo_ref,
+                                work_order=self,
+                                notes=notes,
+                            )
 
-                        raw_inv.save(update_fields=['quantity_available', 'quantity_allocated'])
-
-                        st = StockTransaction.objects.create(
-                            product=line.component,
-                            quantity=-delta,
-                            transaction_type=trans_type,
-                            work_order=self,
-                            notes=f"Stock change of {-delta} units for Work Order #{self.pk} ({line.component.name})"
-                        )
-
+                        raw_inv_after = Inventory.objects.get(pk=raw_inv_before.pk)
                         line.deducted_quantity = actual_qty
                         line.save(update_fields=['deducted_quantity'])
 
@@ -1340,7 +1340,7 @@ class WorkOrder(models.Model):
                         })
 
                         print(f"      [OK] [DEDUCTED CONSUMPTION DELTA] Delta={delta} for '{line.component.name}'", flush=True)
-                        print(f"         Inventory Updated -> Available: {old_avail} => {raw_inv.quantity_available} | Allocated: {old_alloc} => {raw_inv.quantity_allocated}", flush=True)
+                        print(f"         Inventory Updated -> Available: {old_avail} => {raw_inv_after.quantity_available} | Allocated: {old_alloc} => {raw_inv_after.quantity_allocated}", flush=True)
 
                 if phase2_components:
                     try:
@@ -2059,54 +2059,14 @@ class ProductionOrder(models.Model):
             )
 
     def complete_production(self):
-        """Calculates moving average cost (AVCO) without modifying quantity_available."""
+        """
+        Non-inventory completion hook for ProductionOrder.
+        Inventory output receipts and AVCO updates occur exclusively via stock.receive()
+        inside ProductionReconciliationEngine (FIN-05, ARCH-07).
+        """
         if (self.status or '').upper().strip() != 'COMPLETED':
             return
-        if self.work_order_id and getattr(self, 'work_order', None) and self.work_order.is_inventory_updated:
-            return  # Already reconciled and AVCO computed by ProductionReconciliationEngine
-
-        inventory, created = Inventory.objects.get_or_create(
-            product=self.product,
-            defaults={
-                'quantity_available': Decimal('0.00'),
-                'unit_cost': Decimal('0.00')
-            }
-        )
-
-        current_qty = inventory.quantity_available or Decimal('0.00')
-        current_cost = inventory.unit_cost or Decimal('0.00')
-        batch_qty = self.quantity or Decimal('0.00')
-        batch_cost = self.unit_cost or Decimal('0.00')
-
-        total_qty = current_qty + batch_qty
-
-        if total_qty > Decimal('0.00'):
-            current_value = current_qty * current_cost
-            batch_value = batch_qty * batch_cost
-            
-            new_weighted_cost = (current_value + batch_value) / total_qty
-            inventory.unit_cost = new_weighted_cost.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            inventory.save()
-
-            try:
-                from core.services.logging_service import log_execution_event
-                log_execution_event(
-                    process_type='AVCO_RECALCULATION',
-                    message=f"Recalculated AVCO for {self.product.name}: ${current_cost:,.2f} -> ${inventory.unit_cost:,.2f} (Batch: {batch_qty} @ ${batch_cost:,.2f}).",
-                    level='INFO',
-                    details={
-                        'product_id': self.product_id,
-                        'product_name': self.product.name,
-                        'old_avco': float(current_cost),
-                        'new_avco': float(inventory.unit_cost),
-                        'batch_quantity': float(batch_qty),
-                        'batch_unit_cost': float(batch_cost),
-                    },
-                    production_order=self,
-                    work_order=self.work_order
-                )
-            except Exception:
-                pass
+        return
 
     def clean(self):
         super().clean()
@@ -2653,6 +2613,7 @@ class DispatchRecord(models.Model):
     quantity_dispatched = models.DecimalField(max_digits=10, decimal_places=2)
     dispatch_date = models.DateField(default=timezone.now, db_index=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
+    source_location = models.CharField(max_length=255, default='Main Warehouse', help_text="Warehouse location from which finished goods are dispatched.")
     delivery_date = models.DateField(blank=True, null=True, editable=False)
     is_stock_deducted = models.BooleanField(default=False, editable=False)
 
@@ -2702,7 +2663,8 @@ class DispatchRecord(models.Model):
                 diff = self.quantity_dispatched
             
             if diff > Decimal('0.00') and self.product:
-                inventory = Inventory.objects.filter(product=self.product).first()
+                target_location = self.source_location or 'Main Warehouse'
+                inventory = Inventory.objects.filter(product=self.product, location=target_location).first()
                 current_available = inventory.quantity_available if inventory else Decimal('0.00')
                 
                 if diff > current_available:
@@ -2809,27 +2771,36 @@ class DispatchRecord(models.Model):
     def _apply_stock_change(self, qty_to_deduct):
         """
         Deducts (or restores) stock in Inventory for this dispatch record's product
-        and records a StockTransaction entry.
+        via the central stock service and records a StockTransaction entry.
         """
         qty = Decimal(str(qty_to_deduct))
         if qty == Decimal('0.00'):
             return
 
-        inventory_item, _ = Inventory.objects.select_for_update().get_or_create(
-            product=self.product,
-            defaults={'quantity_available': Decimal('0.00')}
-        )
+        from core.services import stock
+        target_location = self.source_location or 'Main Warehouse'
+        ref = self.dispatch_code or f"DISP-{self.dispatch_id}"
+        notes = f"Stock adjustment of {-qty} units via Dispatch #{ref}"
 
-        inventory_item.quantity_available -= qty
-        inventory_item.save()
-
-        StockTransaction.objects.create(
-            product=self.product,
-            dispatch_record=self,
-            quantity=-qty,
-            transaction_type='SHIPMENT',
-            notes=f"Stock adjustment of {-qty} units via Dispatch #{self.dispatch_code or self.dispatch_id}"
-        )
+        if qty > Decimal('0.00'):
+            stock.dispatch(
+                self.product,
+                target_location,
+                qty,
+                reference=ref,
+                dispatch_record=self,
+                notes=notes,
+            )
+        else:
+            stock.return_to_stock(
+                self.product,
+                target_location,
+                -qty,
+                reference=ref,
+                movement='SHIPMENT',
+                dispatch_record=self,
+                notes=notes,
+            )
 
     def _sync_parent_order_status(self):
         total_shipped = DispatchRecord.objects.filter(
@@ -3326,34 +3297,50 @@ class Return(models.Model):
     quality_control_status = models.CharField(max_length=255, choices=STATUS_TYPE_CHOICES, default='PENDING')
     return_warehouse_location = models.CharField(max_length=255, default='Main Warehouse')
 
-    def save(self, *args, **kwargs):
-        # 1. Run model clean data validations
-        self.full_clean()
+    def clean(self):
+        super().clean()
+        if self.dispatch_id and self.quantity_returned is not None:
+            already_returned = (
+                Return.objects.filter(dispatch_id=self.dispatch_id)
+                .exclude(pk=self.pk)
+                .aggregate(total=Sum('quantity_returned'))['total']
+                or Decimal('0.00')
+            )
+            if already_returned + self.quantity_returned > self.dispatch.quantity_dispatched:
+                raise ValidationError({
+                    'quantity_returned': 'Returns exceed the quantity dispatched.'
+                })
 
-        # 2. Detect historical state to prevent duplicate stock updates on multiple edits
+    def save(self, *args, **kwargs):
+        # 1. Detect historical state to prevent duplicate stock updates on multiple edits
         previously_approved = False
         if self.pk:
             previously_approved = Return.objects.filter(pk=self.pk, quality_control_status='APPROVED').exists()
 
-        # 3. Execute database operations in a single, safe atomic pass
+        # 2. Execute ceiling check, dispatch row lock, and database operations in one atomic pass (FIN-08)
         with transaction.atomic():
+            locked_dispatch = None
+            if self.dispatch_id:
+                locked_dispatch = DispatchRecord.objects.select_for_update().get(pk=self.dispatch_id)
+                self.dispatch = locked_dispatch
+            self.full_clean()
             super().save(*args, **kwargs)
 
             # If return is approved, adjust inventory and issue CreditNote
             if self.quality_control_status == 'APPROVED' and not previously_approved:
-                product = self.dispatch.product if self.dispatch else None
+                product = locked_dispatch.product if locked_dispatch else None
 
                 # Locate the originating billed SalesInvoice
                 invoice_record = None
-                if self.dispatch:
-                    invoice_record = SalesInvoice.objects.filter(dispatch=self.dispatch).first()
-                    if not invoice_record and self.dispatch.sales_order_item and self.dispatch.sales_order_item.sales_order:
-                        invoice_record = self.dispatch.sales_order_item.sales_order.invoices.first()
+                if locked_dispatch:
+                    invoice_record = SalesInvoice.objects.filter(dispatch=locked_dispatch).first()
+                    if not invoice_record and locked_dispatch.sales_order_item and locked_dispatch.sales_order_item.sales_order:
+                        invoice_record = locked_dispatch.sales_order_item.sales_order.invoices.first()
 
                 # Determine unit price billed (customer selling price snapshot, not factory cost)
                 unit_price_billed = Decimal('0.00')
-                if self.dispatch and self.dispatch.sales_order_item and self.dispatch.sales_order_item.unit_price:
-                    unit_price_billed = self.dispatch.sales_order_item.unit_price
+                if locked_dispatch and locked_dispatch.sales_order_item and locked_dispatch.sales_order_item.unit_price:
+                    unit_price_billed = locked_dispatch.sales_order_item.unit_price
                 elif product and product.selling_price:
                     unit_price_billed = product.selling_price
 
@@ -3366,7 +3353,7 @@ class Return(models.Model):
                             customer=cust,
                             issue_date=timezone.now().date(),
                             status='POSTED',
-                            reason=self.reason_for_return or f'Customer RMA Return (Dispatch #{self.dispatch.dispatch_code if self.dispatch else self.dispatch_id})'
+                            reason=self.reason_for_return or f'Customer RMA Return (Dispatch #{locked_dispatch.dispatch_code if locked_dispatch else self.dispatch_id})'
                         )
                         CreditNoteLine.objects.create(
                             credit_note=credit_note,
@@ -3386,21 +3373,16 @@ class Return(models.Model):
                         apply_credit_note_to_open_invoices(credit_note)
 
                 # Step B: Return physical items back into warehouse inventory and log transaction
-                if product:
-                    inventory_item, created = Inventory.objects.get_or_create(
-                        product=product,
-                        location=self.return_warehouse_location or 'Main Warehouse',
-                        defaults={'quantity_available': Decimal('0.00')}
-                    )
-                    inventory_item.quantity_available += self.quantity_returned
-                    inventory_item.save(update_fields=['quantity_available'])
-
-                    StockTransaction.objects.create(
-                        product=product,
-                        dispatch_record=self.dispatch,
-                        quantity=self.quantity_returned,
-                        transaction_type='ADJUSTMENT',
-                        notes=f"RMA Return #{self.return_id} Restock: {self.reason_for_return}"
+                if product and self.quantity_returned > Decimal('0.00'):
+                    from core.services import stock
+                    stock.return_to_stock(
+                        product,
+                        self.return_warehouse_location or 'Main Warehouse',
+                        self.quantity_returned,
+                        reference=f"RET-{self.return_id}",
+                        movement='ADJUSTMENT',
+                        dispatch_record=locked_dispatch,
+                        notes=f"RMA Return #{self.return_id} Restock: {self.reason_for_return}",
                     )
 
     def __str__(self):
