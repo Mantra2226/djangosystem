@@ -178,7 +178,7 @@ class RoleBasedAuthorizationTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-start-production', args=[wo.pk])
-        response = self.operator_client.get(url)
+        response = self.operator_client.post(url)
         self.assertEqual(response.status_code, 403)
 
         wo.refresh_from_db()
@@ -202,7 +202,7 @@ class RoleBasedAuthorizationTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-start-production', args=[wo.pk])
-        response = self.supervisor_client.get(url)
+        response = self.supervisor_client.post(url)
         self.assertEqual(response.status_code, 302)
 
         wo.refresh_from_db()

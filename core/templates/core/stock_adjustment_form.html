@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% block title %}Stock Adjustment{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Request Stock Adjustment</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn btn-primary">Submit Pending Adjustment</button>
+  </form>
+</div>
+{% if pending_adjustments %}
+<div class="card">
+  <h3>Pending Adjustments</h3>
+  <table class="table">
+    <thead><tr><th>ID</th><th>Product</th><th>Location</th><th>Delta</th><th>Reason</th><th>Created By</th><th>Action</th></tr></thead>
+    <tbody>
+      {% for adj in pending_adjustments %}
+      <tr>
+        <td>#{{ adj.adjustment_id }}</td>
+        <td>{{ adj.product.name }}</td>
+        <td>{{ adj.location }}</td>
+        <td>{{ adj.quantity_delta }}</td>
+        <td>{{ adj.reason }}</td>
+        <td>{{ adj.created_by }}</td>
+        <td>
+          {% if perms.core.can_adjust_stock %}
+          <form method="post" action="{% url 'stock_adjustment_approve' adj.adjustment_id %}" style="display:inline;">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-success">Approve</button>
+          </form>
+          {% else %}
+          <span class="badge">Awaiting Manager</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

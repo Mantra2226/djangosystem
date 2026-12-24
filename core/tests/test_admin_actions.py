@@ -143,7 +143,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-start-production', args=[wo.pk])
-        response = self.client.get(url, follow=True)
+        response = self.client.post(url, follow=True)
 
         self.assertEqual(response.status_code, 200)
         wo.refresh_from_db()
@@ -172,7 +172,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-start-production', args=[pkg_wo.pk])
-        response = self.client.get(url, follow=True)
+        response = self.client.post(url, follow=True)
 
         self.assertEqual(response.status_code, 200)
         pkg_wo.refresh_from_db()
@@ -257,7 +257,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:salesorder-confirm-order', args=[so.pk])
-        response = self.client.get(url)
+        response = self.client.post(url)
 
         self.assertEqual(response.status_code, 302)
 
@@ -321,7 +321,7 @@ class WorkOrderAdminActionViewsTestCase(TestCase):
         )
 
         url = reverse('admin:workorder-start-production', args=[wo.pk])
-        response = limited_client.get(url)
+        response = limited_client.post(url)
         self.assertEqual(response.status_code, 403)
 
         # Verify work order status was NOT changed

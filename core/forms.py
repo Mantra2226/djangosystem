@@ -1,6 +1,17 @@
+from decimal import Decimal
 from django import forms
 from django.core.exceptions import ValidationError
-from .models import WorkOrder
+from django.forms import inlineformset_factory
+from .models import (
+    assert_no_cycle,
+    BillOfMaterial,
+    BOMItem,
+    ProcurementOrder,
+    Product,
+    PurchaseOrder,
+    StockAdjustment,
+    WorkOrder,
+)
 
 class WorkOrderForm(forms.ModelForm):
     """
@@ -97,3 +108,109 @@ class WorkOrderForm(forms.ModelForm):
         if not hasattr(self, 'cleaned_data'):
             self.cleaned_data = {}
         super().add_error(field, error)
+
+
+# =============================================================================
+# GATE 4 VERTICAL SLICE FORMS (Slices A, B, C)
+# =============================================================================
+
+class StockAdjustmentForm(forms.ModelForm):
+    """Slice A: Request a manual stock adjustment (requires separate Plant Manager approval)."""
+
+    class Meta:
+        model = StockAdjustment
+        fields = ['product', 'location', 'quantity_delta', 'reason']
+
+    def clean_quantity_delta(self):
+        delta = self.cleaned_data.get('quantity_delta')
+        if delta is None or delta == Decimal('0.0000'):
+            raise ValidationError("Adjustment delta must be non-zero.")
+        return delta
+
+
+class BillOfMaterialForm(forms.ModelForm):
+    """Slice A: BOM header form."""
+
+    class Meta:
+        model = BillOfMaterial
+        fields = ['product', 'name', 'is_active']
+
+
+class BaseBOMItemFormSet(forms.BaseInlineFormSet):
+    """Slice A: Enforces ARCH-02 DAG cycle detection across submitted BOM items."""
+
+    def clean(self):
+        super().clean()
+        if any(self.errors):
+            return
+        if not self.instance or not getattr(self.instance, 'product_id', None):
+            return
+        parent_product = self.instance.product
+        for form in self.forms:
+            if not getattr(form, 'cleaned_data', None) or form.cleaned_data.get('DELETE'):
+                continue
+            component = form.cleaned_data.get('component')
+            if component is not None:
+                try:
+                    assert_no_cycle(parent_product.pk, component.pk)
+                except ValidationError as exc:
+                    raise ValidationError(exc.messages if hasattr(exc, 'messages') else [str(exc)])
+
+
+BOMItemFormSet = inlineformset_factory(
+    BillOfMaterial,
+    BOMItem,
+    fields=['component', 'quantity_required'],
+    extra=2,
+    can_delete=True,
+    formset=BaseBOMItemFormSet,
+)
+
+
+class PurchaseOrderForm(forms.ModelForm):
+    """Slice B: Purchase order creation form (approval enforces maker-checker)."""
+
+    class Meta:
+        model = PurchaseOrder
+        fields = ['supplier', 'notes']
+
+
+class GRNReceiptForm(forms.Form):
+    """Slice B: Goods Receipt Note form supporting partial receipts, over-delivery, and RTV quarantine."""
+
+    purchase_order = forms.ModelChoiceField(
+        queryset=PurchaseOrder.objects.all().order_by('-po_id'),
+        required=False,
+    )
+    product = forms.ModelChoiceField(
+        queryset=Product.objects.filter(product_type='RAW').order_by('name'),
+    )
+    accepted_quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'))
+    rejected_quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'), initial=Decimal('0.0000'), required=False)
+    price_per_unit = forms.DecimalField(max_digits=16, decimal_places=2, min_value=Decimal('0.00'))
+    location = forms.CharField(max_length=255, initial='Main Warehouse')
+    approve_over_delivery = forms.BooleanField(required=False)
+
+    def clean(self):
+        cleaned = super().clean()
+        accepted = cleaned.get('accepted_quantity') or Decimal('0.0000')
+        rejected = cleaned.get('rejected_quantity') or Decimal('0.0000')
+        if accepted <= Decimal('0.0000') and rejected <= Decimal('0.0000'):
+            raise ValidationError("Either accepted or rejected quantity must be greater than zero.")
+        return cleaned
+
+
+class ShopFloorConsumptionForm(forms.Form):
+    """Slice C: Log incremental component consumption on an active Work Order."""
+
+    component_id = forms.IntegerField(widget=forms.HiddenInput())
+    quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0001'))
+
+
+class ShopFloorCompleteForm(forms.Form):
+    """Slice C: Complete an active Work Order and reconcile finished goods yield."""
+
+    actual_quantity_produced = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'))
+    scrap_quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'), initial=Decimal('0.0000'), required=False)
+    scrap_reason = forms.CharField(max_length=255, required=False)
+

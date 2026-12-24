@@ -1,0 +1,58 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ERP{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'vendor/bootstrap/bootstrap.min.css' %}">
+</head>
+<body>
+  <nav class="navbar">
+    <a class="navbar-brand" href="{% url 'home' %}">ERP</a>
+    {% if perms.core.view_inventory %}
+      <a class="nav-link" href="{% url 'inventory_list' %}">Inventory</a>
+    {% endif %}
+    {% if perms.core.view_billofmaterial or perms.core.add_billofmaterial %}
+      <a class="nav-link" href="{% url 'bom_builder' %}">BOM Builder</a>
+    {% endif %}
+    {% if perms.core.view_procurementorder %}
+      <a class="nav-link" href="{% url 'po_list' %}">Procurement</a>
+    {% endif %}
+    {% if perms.core.view_workorder %}
+      <a class="nav-link" href="{% url 'shopfloor_list' %}">Production</a>
+    {% endif %}
+    {% if perms.core.view_salesorder or perms.core.view_salesinvoice %}
+      <a class="nav-link" href="{% url 'admin:core_salesorder_changelist' %}">Sales &amp; Billing</a>
+    {% endif %}
+    {% if perms.core.view_financial_reports %}
+      <a class="nav-link" href="{% url 'reports_dashboard' %}">Reports</a>
+    {% endif %}
+    <span class="nav-spacer"></span>
+    {% if user.is_authenticated %}
+      <span class="nav-link">{{ user.username }}</span>
+      <form method="post" action="{% url 'logout' %}" style="display:inline;">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-secondary">Logout</button>
+      </form>
+    {% endif %}
+  </nav>
+  <main class="container-fluid">
+    {% if messages %}
+      {% for message in messages %}
+        <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <script>
+    document.addEventListener('submit', function (ev) {
+      var form = ev.target;
+      if (form && form.method && form.method.toLowerCase() === 'post') {
+        var buttons = form.querySelectorAll('button[type="submit"], input[type="submit"]');
+        buttons.forEach(function (btn) { btn.disabled = true; });
+      }
+    });
+  </script>
+</body>
+</html>

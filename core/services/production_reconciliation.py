@@ -7,7 +7,10 @@ components and finished goods output creation into the StockTransaction ledger.
 """
 
 import logging
+import logging
 from decimal import Decimal, ROUND_HALF_UP
+
+logger = logging.getLogger(__name__)
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -59,7 +62,7 @@ class ProductionReconciliationEngine:
 
         is_allocated, is_updated, current_status = db_flags
         if is_updated:
-            print(f"[RECONCILIATION ENGINE] WorkOrder #{work_order.pk} already reconciled (is_inventory_updated=True). Skipping safely.", flush=True)
+            logger.info("[RECONCILIATION ENGINE] WorkOrder #%s already reconciled (is_inventory_updated=True). Skipping safely.", work_order.pk)
             return {
                 'work_order_id': work_order.pk,
                 'work_order_code': work_order.work_order_code,

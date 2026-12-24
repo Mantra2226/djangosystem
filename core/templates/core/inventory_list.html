@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% load erp_filters %}
+{% block title %}Inventory{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="d-flex">
+    <h2 style="margin:0;">Inventory</h2>
+    <a class="btn btn-primary" href="{% url 'stock_adjustment_create' %}">Request Adjustment</a>
+  </div>
+  <form method="get" class="d-flex" style="margin-top:0.75rem;">
+    <input type="text" name="q" value="{{ request.GET.q }}" placeholder="Search product or SKU">
+    <input type="text" name="location" value="{{ request.GET.location }}" placeholder="Location">
+    <select name="product_type">
+      <option value="">All Types</option>
+      <option value="RAW" {% if request.GET.product_type == 'RAW' %}selected{% endif %}>Raw</option>
+      <option value="INTERMEDIATE" {% if request.GET.product_type == 'INTERMEDIATE' %}selected{% endif %}>Intermediate</option>
+      <option value="FINISHED" {% if request.GET.product_type == 'FINISHED' %}selected{% endif %}>Finished</option>
+    </select>
+    <button type="submit" class="btn btn-secondary">Filter</button>
+  </form>
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>SKU</th><th>Product</th><th>Type</th><th>Location</th><th>Available</th><th>Allocated</th><th>AVCO Cost</th><th>Valuation</th></tr></thead>
+    <tbody>
+      {% for inv in object_list %}
+      <tr>
+        <td>{{ inv.product.sku }}</td>
+        <td>{{ inv.product.name }}</td>
+        <td>{{ inv.product.product_type }}</td>
+        <td>{{ inv.location }}</td>
+        <td>{{ inv.quantity_available }}</td>
+        <td>{{ inv.quantity_allocated }}</td>
+        <td>{{ inv.unit_cost|ksh }}</td>
+        <td>{{ inv.total_valuation|ksh }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="8">No inventory records found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if is_paginated %}
+  <div class="pagination">
+    {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

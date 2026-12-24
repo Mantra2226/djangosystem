@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from itertools import product
 import secrets
@@ -11,6 +12,8 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 from django.apps import apps
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 class Supplier(models.Model):
     supplier_id = models.AutoField(primary_key=True)
@@ -1039,7 +1042,7 @@ class WorkOrder(models.Model):
                     po.status = 'ON_HOLD_SHORTAGE'
                     po.save(update_fields=['status'])
 
-                print(f"[SHORTAGE RESOLUTION] Executed TOP_UP_BULK: Spawned parent Bulk WorkOrder #{parent_wo.pk} for {shortfall} units.", flush=True)
+                logger.info(f"[SHORTAGE RESOLUTION] Executed TOP_UP_BULK: Spawned parent Bulk WorkOrder #{parent_wo.pk} for {shortfall} units.")
 
             elif action_choice == 'DOWNSCALE_TARGET':
                 max_units = metrics['max_achievable_units']
@@ -1059,7 +1062,7 @@ class WorkOrder(models.Model):
 
                 self.sync_material_lines()
                 self.process_inventory()
-                print(f"[SHORTAGE RESOLUTION] Executed DOWNSCALE_TARGET: Scaled batch quantity down to {max_units}.", flush=True)
+                logger.info(f"[SHORTAGE RESOLUTION] Executed DOWNSCALE_TARGET: Scaled batch quantity down to {max_units}.")
 
             elif action_choice == 'HOLD_FOR_EXISTING':
                 if existing_bulk_wo_id:
@@ -1079,7 +1082,7 @@ class WorkOrder(models.Model):
                     po.status = 'ON_HOLD_SHORTAGE'
                     po.save(update_fields=['status'])
 
-                print(f"[SHORTAGE RESOLUTION] Executed HOLD_FOR_EXISTING: WorkOrder #{self.pk} placed on ON_HOLD_SHORTAGE.", flush=True)
+                logger.info(f"[SHORTAGE RESOLUTION] Executed HOLD_FOR_EXISTING: WorkOrder #{self.pk} placed on ON_HOLD_SHORTAGE.")
 
         return self
 
@@ -1270,7 +1273,7 @@ class WorkOrder(models.Model):
         # Early exit: nothing to do if already fully updated and not in a
         # state that requires incremental processing.
         if self.is_inventory_updated:
-            print(f"\n[IDEMPOTENCY GUARD] Work Order ID: {self.pk} ({self.work_order_code}) — Stock reconciliation already completed (is_inventory_updated=True). Safely skipping redundant pass.", flush=True)
+            logger.info(f"\n[IDEMPOTENCY GUARD] Work Order ID: {self.pk} ({self.work_order_code}) — Stock reconciliation already completed (is_inventory_updated=True). Safely skipping redundant pass.")
             return
 
         from .models import Inventory, StockTransaction
@@ -1281,10 +1284,10 @@ class WorkOrder(models.Model):
         else:
             target_source = "No linked Production Order (0.00 units)"
 
-        print("\n==================================================", flush=True)
-        print(f"[HYBRID INVENTORY ENGINE] Work Order ID: {self.pk} ({self.work_order_code}) | Status: '{current_status}'", flush=True)
-        print(f"[LOG] Target Production Batch Quantity (STRICTLY FROM ProductionOrder.quantity): {target_qty} units (Source: {target_source})", flush=True)
-        print(f"[LOG] Flags -> Allocated: {self.is_inventory_allocated} | Fully Updated: {self.is_inventory_updated}", flush=True)
+        logger.debug("\n==================================================")
+        logger.info(f"[HYBRID INVENTORY ENGINE] Work Order ID: {self.pk} ({self.work_order_code}) | Status: '{current_status}'")
+        logger.info(f"[LOG] Target Production Batch Quantity (STRICTLY FROM ProductionOrder.quantity): {target_qty} units (Source: {target_source})")
+        logger.info(f"[LOG] Flags -> Allocated: {self.is_inventory_allocated} | Fully Updated: {self.is_inventory_updated}")
 
         with transaction.atomic():
             # =========================================================================
@@ -1298,8 +1301,8 @@ class WorkOrder(models.Model):
             #   either all allocations succeed atomically or none are applied.
             # =========================================================================
             if current_status == 'IN_PROGRESS' and not self.is_inventory_allocated and self.bill_of_material:
-                print("--------------------------------------------------", flush=True)
-                print("[PHASE 1: STOCK ALLOCATION RESERVATION START]", flush=True)
+                logger.debug("--------------------------------------------------")
+                logger.info("[PHASE 1: STOCK ALLOCATION RESERVATION START]")
 
                 # Step 1: Build allocation requirements map (component_id -> required_qty)
                 bom_items = list(self.bill_of_material.items.select_related('component').all())
@@ -1367,9 +1370,9 @@ class WorkOrder(models.Model):
                             reference=wo_ref,
                         )
 
-                        print(f"   [OK] [RESERVED ALLOCATION] Component: '{plan['component'].name}'", flush=True)
-                        print(f"      Allocated Quantity for Current Line: {plan['required_qty']} units (Formula: {plan['per_unit_req']} BOM Req/unit x {target_qty} Target Batch Qty)", flush=True)
-                        print(f"      Inventory Shift -> Available: {old_avail} => {updated_inv.quantity_available} | Allocated: {old_alloc} => {updated_inv.quantity_allocated}", flush=True)
+                        logger.info(f"   [OK] [RESERVED ALLOCATION] Component: '{plan['component'].name}'")
+                        logger.info(f"      Allocated Quantity for Current Line: {plan['required_qty']} units (Formula: {plan['per_unit_req']} BOM Req/unit x {target_qty} Target Batch Qty)")
+                        logger.info(f"      Inventory Shift -> Available: {old_avail} => {updated_inv.quantity_available} | Allocated: {old_alloc} => {updated_inv.quantity_allocated}")
 
                         # Itemize other active Work Orders holding reservations for this component
                         prior_active_lines = WorkOrderMaterialLine.objects.filter(
@@ -1379,14 +1382,14 @@ class WorkOrder(models.Model):
 
                         competing_allocations = []
                         if prior_active_lines.exists():
-                            print(f"      [ACTIVE WORK ORDERS HOLDING PRIOR ALLOCATIONS ({old_alloc} units)]:", flush=True)
+                            logger.info(f"      [ACTIVE WORK ORDERS HOLDING PRIOR ALLOCATIONS ({old_alloc} units)]:")
                             for pal in prior_active_lines:
                                 wo = pal.work_order
                                 wo_code = wo.work_order_code or f"WO #{wo.pk}"
                                 wo_alloc = float(pal.quantity_allocated or pal.quantity_expected or Decimal('0.00'))
                                 wo_target = wo.target_quantity
                                 target_str = f"Target Batch: {wo_target}" if wo_target is not None else "No Target"
-                                print(f"         • {wo_code} (WO #{wo.pk}) -> holding {wo_alloc} units ({target_str})", flush=True)
+                                logger.info(f"         • {wo_code} (WO #{wo.pk}) -> holding {wo_alloc} units ({target_str})")
                                 competing_allocations.append({
                                     'order_code': wo_code,
                                     'held_qty': wo_alloc,
@@ -1437,18 +1440,18 @@ class WorkOrder(models.Model):
                             work_order=self
                         )
                     except Exception as alloc_log_err:
-                        print(f"[LOGGING WARNING] Phase 1 stock allocation log failed: {alloc_log_err}", flush=True)
+                        logger.warning(f"[LOGGING WARNING] Phase 1 stock allocation log failed: {alloc_log_err}")
 
                 self.is_inventory_allocated = True
                 super().save(update_fields=['is_inventory_allocated'])
-                print("[SAFETY GATE] Flipped self.is_inventory_allocated = True", flush=True)
+                logger.info("[SAFETY GATE] Flipped self.is_inventory_allocated = True")
 
             # =========================================================================
             # PHASE 2: INCREMENTAL ACTUAL CONSUMPTION DEDUCTION
             # =========================================================================
             if current_status in ['IN_PROGRESS', 'COMPLETED'] and not self.is_inventory_updated:
-                print("--------------------------------------------------", flush=True)
-                print("[PHASE 2: INCREMENTAL ACTUAL CONSUMPTION DEDUCTION START]", flush=True)
+                logger.debug("--------------------------------------------------")
+                logger.info("[PHASE 2: INCREMENTAL ACTUAL CONSUMPTION DEDUCTION START]")
 
                 phase2_components = []
                 phase2_total_planned = Decimal('0.00')
@@ -1465,7 +1468,7 @@ class WorkOrder(models.Model):
                     phase2_total_planned += allocated_qty
                     phase2_total_actual += actual_qty
 
-                    print(f"   Line '{line.component.name}': Allocated Qty={allocated_qty} | Actual Consumed={actual_qty} | Already Deducted={already_deducted} | Delta={delta}", flush=True)
+                    logger.info(f"   Line '{line.component.name}': Allocated Qty={allocated_qty} | Actual Consumed={actual_qty} | Already Deducted={already_deducted} | Delta={delta}")
 
                     if delta != Decimal('0.00'):
                         from core.services import stock
@@ -1514,8 +1517,8 @@ class WorkOrder(models.Model):
                             'transaction_id': st.transaction_id,
                         })
 
-                        print(f"      [OK] [DEDUCTED CONSUMPTION DELTA] Delta={delta} for '{line.component.name}'", flush=True)
-                        print(f"         Inventory Updated -> Available: {old_avail} => {raw_inv_after.quantity_available} | Allocated: {old_alloc} => {raw_inv_after.quantity_allocated}", flush=True)
+                        logger.info(f"      [OK] [DEDUCTED CONSUMPTION DELTA] Delta={delta} for '{line.component.name}'")
+                        logger.info(f"         Inventory Updated -> Available: {old_avail} => {raw_inv_after.quantity_available} | Allocated: {old_alloc} => {raw_inv_after.quantity_allocated}")
 
                 if phase2_components:
                     try:
@@ -1546,20 +1549,20 @@ class WorkOrder(models.Model):
                             work_order=self
                         )
                     except Exception as log_err:
-                        print(f"[LOGGING WARNING] Phase 2 consumption log failed: {log_err}", flush=True)
+                        logger.warning(f"[LOGGING WARNING] Phase 2 consumption log failed: {log_err}")
 
             # =========================================================================
             # PHASE 3: FINAL RECONCILIATION & FINISHED GOODS OUTPUT (Runs on COMPLETED)
             # =========================================================================
             if current_status == 'COMPLETED' and not self.is_inventory_updated:
-                print("--------------------------------------------------", flush=True)
-                print("[PHASE 3: RECONCILIATION & FINISHED GOODS OUTPUT START]", flush=True)
+                logger.debug("--------------------------------------------------")
+                logger.info("[PHASE 3: RECONCILIATION & FINISHED GOODS OUTPUT START]")
                 from core.services import ProductionReconciliationEngine
                 ProductionReconciliationEngine.reconcile_work_order_completion(self)
-                print("[SAFETY GATE] Reconciled stock and completed Phase 3 via ProductionReconciliationEngine", flush=True)
+                logger.info("[SAFETY GATE] Reconciled stock and completed Phase 3 via ProductionReconciliationEngine")
 
-        print("[HYBRID INVENTORY ENGINE END]", flush=True)
-        print("==================================================\n", flush=True)
+        logger.info("[HYBRID INVENTORY ENGINE END]")
+        logger.debug("==================================================\n")
 
     def sync_child_packaging_expectations(self):
         """
@@ -1599,7 +1602,7 @@ class WorkOrder(models.Model):
                             child_po.status = 'IN_PROGRESS'
                             child_po.save(update_fields=['status'])
                         resumed_count += 1
-                        print(f"[AUTO-RESUME] Child Packaging WorkOrder #{child_wo.pk} auto-resumed to IN_PROGRESS and stock allocated.", flush=True)
+                        logger.info(f"[AUTO-RESUME] Child Packaging WorkOrder #{child_wo.pk} auto-resumed to IN_PROGRESS and stock allocated.")
 
             if synced_count > 0 or resumed_count > 0:
                 try:
@@ -1646,8 +1649,8 @@ class WorkOrder(models.Model):
 
     def save(self, *args, **kwargs):
         is_new = self.pk is None
-        print("\n==================================================", flush=True)
-        print(f"[WORK ORDER SAVE START] ID: {self.pk} | Code: {self.work_order_code}", flush=True)
+        logger.debug("\n==================================================")
+        logger.info(f"[WORK ORDER SAVE START] ID: {self.pk} | Code: {self.work_order_code}")
 
         with transaction.atomic():
             # AUTO-ASSIGN CATEGORY BASED ON PRODUCT CLASSIFICATION
@@ -1665,26 +1668,26 @@ class WorkOrder(models.Model):
                     period_format='',
                     padding=4,
                 )
-                print(f"[LOG] Generated new Work Order Code: {self.work_order_code}", flush=True)
+                logger.info(f"[LOG] Generated new Work Order Code: {self.work_order_code}")
 
             if not self.bill_of_material and self.product:
                 active_bom = self.product.boms.filter(is_active=True).first()
                 if active_bom:
                     self.bill_of_material = active_bom
-                    print(f"[LOG] Auto-assigned Active BOM: {self.bill_of_material}", flush=True)
+                    logger.info(f"[LOG] Auto-assigned Active BOM: {self.bill_of_material}")
 
             current_status = self.status or ''
             is_completed = (current_status == 'COMPLETED')
 
-            print(f"[LOG] Raw Status: '{self.status}' | Normalized: '{current_status}' | Is Completed: {is_completed}", flush=True)
-            print(f"[LOG] Inventory Already Updated Flag: {self.is_inventory_updated}", flush=True)
+            logger.info(f"[LOG] Raw Status: '{self.status}' | Normalized: '{current_status}' | Is Completed: {is_completed}")
+            logger.info(f"[LOG] Inventory Already Updated Flag: {self.is_inventory_updated}")
 
             if is_completed and not self.production_end_date:
                 self.production_end_date = timezone.now()
 
             # SAVE MAIN RECORD
             super().save(*args, **kwargs)
-            print(f"[LOG] Main Work Order record saved to DB (PK: {self.pk})", flush=True)
+            logger.info(f"[LOG] Main Work Order record saved to DB (PK: {self.pk})")
 
             # INITIALIZE / SYNC MATERIAL LINES FROM BOM
             if self.bill_of_material:
@@ -1698,7 +1701,7 @@ class WorkOrder(models.Model):
                 self._skip_po_inventory_sync = True
                 from .models import ProductionOrder
                 linked_pos = ProductionOrder.objects.filter(work_order=self)
-                print(f"[PRODUCTION ORDER SYNC] Found {linked_pos.count()} linked Production Order(s).", flush=True)
+                logger.info(f"[PRODUCTION ORDER SYNC] Found {linked_pos.count()} linked Production Order(s).")
                 for po in linked_pos:
                     po_status = po.status or ''
                     update_fields = []
@@ -1714,7 +1717,7 @@ class WorkOrder(models.Model):
                         po.work_order = self  # Ensure PO references this in-memory instance with the flag
                         po._skip_wo_inventory_sync = True
                         po.save(update_fields=update_fields)
-                        print(f"    Updated ProductionOrder #{po.pk} fields: {update_fields}.", flush=True)
+                        logger.info(f"    Updated ProductionOrder #{po.pk} fields: {update_fields}.")
                 self._skip_po_inventory_sync = False
 
             # AUTO-GENERATE DEFAULT PROCESS INSTRUCTIONS IF NONE EXIST
@@ -1726,8 +1729,8 @@ class WorkOrder(models.Model):
             if is_completed and self.product and self.product.product_type == 'INTERMEDIATE':
                 self.sync_child_packaging_expectations()
 
-        print("[WORK ORDER SAVE END]", flush=True)
-        print("==================================================\n", flush=True)
+        logger.info("[WORK ORDER SAVE END]")
+        logger.debug("==================================================\n")
                 
         
     class Meta:

@@ -1,1 +1,0 @@
-# Django templatetags package initialization

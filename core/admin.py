@@ -926,7 +926,12 @@ class ProductionOrderAdmin(ModelAdmin):
         )
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
+    @method_decorator(require_POST)
     def evaluate_mrp_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not (request.user.is_superuser or request.user.has_perm('core.can_resolve_shortage')):
+            raise PermissionDenied("You do not have permission to evaluate MRP shortages.")
         po = get_object_or_404(ProductionOrder, pk=object_id)
         po.evaluate_mrp()
         self.message_user(request, f"Evaluated MRP shortages for {po.production_order_code or po.pk}.", level=messages.SUCCESS)
@@ -1928,7 +1933,10 @@ class SalesOrderAdmin(ModelAdmin):
         ]
         return custom_urls + urls
 
+    @method_decorator(require_POST)
     def confirm_order_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_confirm_sales_order')):
             raise PermissionDenied("You do not have permission to confirm sales orders.")
         order = get_object_or_404(SalesOrder, pk=object_id)
@@ -2743,7 +2751,10 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
                 existing_bulk_wo_id = None
         return self._resolve_shortage_view(request, object_id, choice, existing_bulk_wo_id=existing_bulk_wo_id)
 
+    @method_decorator(require_POST)
     def start_production_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_start_production')):
             raise PermissionDenied("You do not have permission to start production on work orders.")
         work_order = get_object_or_404(WorkOrder, pk=object_id)
@@ -2831,7 +2842,10 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
                 existing_bulk_wo_id = None
         return self._resolve_shortage_view(request, object_id, 'HOLD_FOR_EXISTING', existing_bulk_wo_id=existing_bulk_wo_id)
 
+    @method_decorator(require_POST)
     def check_stock_resume_view(self, request, object_id):
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
         if not (request.user.is_superuser or request.user.has_perm('core.can_start_production')):
             raise PermissionDenied("You do not have permission to start production on work orders.")
         work_order = get_object_or_404(WorkOrder, pk=object_id)

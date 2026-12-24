@@ -26,6 +26,25 @@ urlpatterns = [
     path('analytics/export/financial/', views.export_financial_analytics_excel, name='export_financial_analytics_excel'),
     path('analytics/export/shopfloor/', views.export_shopfloor_analytics_excel, name='export_shopfloor_analytics_excel'),
 
+    # Gate 4 Slice A: Inventory, Stock Adjustment & BOM Builder
+    path('inventory/', views.InventoryListView.as_view(), name='inventory_list'),
+    path('inventory/adjust/', views.StockAdjustmentCreateView.as_view(), name='stock_adjustment_create'),
+    path('inventory/adjust/<int:adjustment_id>/approve/', views.stock_adjustment_approve_view, name='stock_adjustment_approve'),
+    path('bom/builder/', views.bom_builder_view, name='bom_builder'),
+
+    # Gate 4 Slice B: Procurement, PO Approval & GRN
+    path('procurement/purchase-orders/', views.PurchaseOrderListView.as_view(), name='po_list'),
+    path('procurement/purchase-orders/new/', views.purchase_order_create_view, name='po_create'),
+    path('procurement/purchase-orders/<int:po_id>/approve/', views.purchase_order_approve_view, name='po_approve'),
+    path('procurement/grn/', views.grn_receipt_view, name='grn_receipt'),
+
+    # Gate 4 Slice C: Shop-Floor Production
+    path('production/work-orders/', views.ShopFloorWorkOrderListView.as_view(), name='shopfloor_list'),
+    path('production/work-orders/<int:wo_id>/start/', views.shopfloor_start_view, name='shopfloor_start'),
+    path('production/work-orders/<int:wo_id>/consume/', views.shopfloor_consume_view, name='shopfloor_consume'),
+    path('production/work-orders/<int:wo_id>/complete/', views.shopfloor_complete_view, name='shopfloor_complete'),
+    path('production/work-orders/<int:wo_id>/cancel/', views.shopfloor_cancel_view, name='shopfloor_cancel'),
+
     # Backward-compatible URL aliases
     path('home/', views.home, name='home_alias'),
     path('home.html', views.index, name='home.html'),

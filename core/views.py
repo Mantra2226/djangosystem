@@ -593,6 +593,7 @@ class WorkOrderViewSet(mixins.ListModelMixin,
     DRF ViewSet for Work Order management and real-time shop-floor operational logging.
     """
     serializer_class = WorkOrderDetailDRFSerializer
+    pagination_class = None
 
     def get_queryset(self):
         queryset = WorkOrder.objects.select_related(
@@ -840,6 +841,7 @@ class SalesInvoiceViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = SalesInvoiceSerializer
     permission_classes = [IsAuthenticated, IsSalesOrBillingStaff]
+    pagination_class = None
 
     def get_queryset(self):
         queryset = SalesInvoice.objects.select_related(
@@ -1002,6 +1004,367 @@ class CustomerViewSet(viewsets.ModelViewSet):
             return Response({'error': error_msg}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+
+
+
+
+
+
+# =============================================================================
+# GATE 4 VERTICAL SLICE VIEWS (Slices A, B, C)
+# =============================================================================
+
+from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+from django.core.exceptions import PermissionDenied
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.urls import reverse_lazy
+from django.views.generic import ListView, FormView
+
+
+class InventoryListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    """Slice A: Paginated, filtered warehouse inventory list."""
+    permission_required = 'core.view_inventory'
+    raise_exception = True
+    model = Inventory
+    template_name = 'core/inventory_list.html'
+    paginate_by = 50
+
+    def get_queryset(self):
+        qs = Inventory.objects.select_related('product').order_by('product__sku', 'location')
+        q = (self.request.GET.get('q') or '').strip()
+        location = (self.request.GET.get('location') or '').strip()
+        product_type = (self.request.GET.get('product_type') or '').strip()
+        if q:
+            qs = qs.filter(Q(product__name__icontains=q) | Q(product__sku__icontains=q))
+        if location:
+            qs = qs.filter(location__icontains=location)
+        if product_type:
+            qs = qs.filter(product__product_type=product_type)
+        return qs
+
+
+class StockAdjustmentCreateView(LoginRequiredMixin, PermissionRequiredMixin, FormView):
+    """Slice A: Submit a pending stock adjustment (approved separately by Plant Manager)."""
+    permission_required = 'core.view_inventory'
+    raise_exception = True
+    template_name = 'core/stock_adjustment_form.html'
+    success_url = reverse_lazy('stock_adjustment_create')
+
+    def get_form_class(self):
+        from .forms import StockAdjustmentForm
+        return StockAdjustmentForm
+
+    def get_context_data(self, **kwargs):
+        from .models import StockAdjustment
+        ctx = super().get_context_data(**kwargs)
+        ctx['pending_adjustments'] = StockAdjustment.objects.select_related(
+            'product', 'created_by'
+        ).filter(status='PENDING').order_by('-created_at')[:50]
+        return ctx
+
+    def form_valid(self, form):
+        adj = form.save(commit=False)
+        adj.created_by = self.request.user
+        adj.status = 'PENDING'
+        try:
+            adj.save()
+        except ValidationError as exc:
+            form.add_error(None, str(exc))
+            return self.form_invalid(form)
+        messages.success(self.request, f"Submitted pending stock adjustment #{adj.adjustment_id}.")
+        return super().form_valid(form)
+
+
+@login_required
+@require_POST
+@permission_required('core.can_adjust_stock', raise_exception=True)
+def stock_adjustment_approve_view(request, adjustment_id):
+    """Slice A: Approve a pending stock adjustment under maker-checker dual control."""
+    from .models import StockAdjustment
+    from core.services import stock
+
+    adj = get_object_or_404(StockAdjustment, pk=adjustment_id)
+    try:
+        adj.approve(request.user)
+        messages.success(request, f"Approved stock adjustment #{adj.adjustment_id}.")
+    except (ValidationError, stock.InsufficientStock) as exc:
+        messages.error(request, f"Stock adjustment rejected: {exc}")
+    except PermissionDenied as exc:
+        messages.error(request, str(exc))
+        return HttpResponse(str(exc), status=403)
+    return redirect('stock_adjustment_create')
+
+
+@login_required
+@permission_required('core.add_billofmaterial', raise_exception=True)
+def bom_builder_view(request):
+    """Slice A: BOM Builder form enforcing ARCH-02 DAG cycle detection."""
+    from .forms import BillOfMaterialForm, BOMItemFormSet
+
+    if request.method == 'POST':
+        form = BillOfMaterialForm(request.POST)
+        formset = BOMItemFormSet(request.POST, instance=form.instance)
+        if form.is_valid():
+            formset = BOMItemFormSet(request.POST, instance=form.instance)
+            if formset.is_valid():
+                try:
+                    with transaction.atomic():
+                        bom = form.save()
+                        formset.instance = bom
+                        formset.save()
+                    messages.success(request, f"Saved BOM '{bom.name or bom.pk}'.")
+                    return redirect('bom_builder')
+                except ValidationError as exc:
+                    form.add_error(None, str(exc))
+    else:
+        form = BillOfMaterialForm()
+        formset = BOMItemFormSet(instance=BillOfMaterial())
+
+    return render(request, 'core/bom_builder.html', {'form': form, 'formset': formset})
+
+
+class PurchaseOrderListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    """Slice B: Paginated purchase order list."""
+    permission_required = 'core.view_procurementorder'
+    raise_exception = True
+    model = PurchaseOrder
+    template_name = 'core/po_list.html'
+    paginate_by = 50
+    queryset = PurchaseOrder.objects.select_related('supplier', 'created_by', 'approved_by').order_by('-po_id')
+
+
+@login_required
+@permission_required('core.add_procurementorder', raise_exception=True)
+def purchase_order_create_view(request):
+    """Slice B: Create a DRAFT Purchase Order attributed to request.user."""
+    from .forms import PurchaseOrderForm
+
+    if request.method == 'POST':
+        form = PurchaseOrderForm(request.POST)
+        if form.is_valid():
+            po = form.save(commit=False)
+            po.created_by = request.user
+            po.status = 'DRAFT'
+            po.save()
+            messages.success(request, f"Created Purchase Order {po.po_number}.")
+            return redirect('po_list')
+    else:
+        form = PurchaseOrderForm()
+    return render(request, 'core/po_form.html', {'form': form})
+
+
+@login_required
+@require_POST
+@permission_required('core.change_procurementorder', raise_exception=True)
+def purchase_order_approve_view(request, po_id):
+    """Slice B: Approve a DRAFT Purchase Order enforcing maker-checker separation."""
+    po = get_object_or_404(PurchaseOrder, pk=po_id)
+    try:
+        po.approve(request.user)
+        messages.success(request, f"Approved Purchase Order {po.po_number}.")
+    except ValidationError as exc:
+        messages.error(request, f"Purchase Order approval rejected: {exc}")
+    return redirect('po_list')
+
+
+@login_required
+@permission_required('core.change_procurementorder', raise_exception=True)
+def grn_receipt_view(request):
+    """
+    Slice B: Goods Receipt Note workflow.
+    - Receives accepted qty into target location via stock.receive() (updates AVCO, triggers post-commit resume).
+    - Routes rejected qty into 'RTV-QUARANTINE' (never into Main Warehouse).
+    - Enforces core.can_approve_over_delivery when accepted qty exceeds remaining PO balance.
+    """
+    from .forms import GRNReceiptForm
+    from core.services import stock
+
+    if request.method == 'POST':
+        form = GRNReceiptForm(request.POST)
+        if form.is_valid():
+            data = form.cleaned_data
+            po = data.get('purchase_order')
+            prod = data['product']
+            accepted = data['accepted_quantity'] or Decimal('0.0000')
+            rejected = data.get('rejected_quantity') or Decimal('0.0000')
+            unit_cost = data['price_per_unit']
+            location = (data['location'] or 'Main Warehouse').strip()
+
+            if po and accepted > Decimal('0.0000'):
+                po_item = po.items.filter(product=prod).first()
+                if po_item:
+                    remaining = max(Decimal('0.0000'), po_item.quantity_ordered - po_item.quantity_received)
+                    if accepted > remaining:
+                        if not request.user.has_perm('core.can_approve_over_delivery'):
+                            return HttpResponse("Over-delivery approval requires 'core.can_approve_over_delivery'.", status=403)
+                        if not data.get('approve_over_delivery'):
+                            form.add_error('accepted_quantity', f"Accepted quantity ({accepted}) exceeds remaining PO balance ({remaining}). Confirm over-delivery approval.")
+                            return render(request, 'core/grn_form.html', {'form': form})
+
+            with transaction.atomic():
+                if accepted > Decimal('0.0000'):
+                    stock.receive(
+                        prod,
+                        location,
+                        accepted,
+                        unit_cost,
+                        reference=f"GRN-{po.po_number if po else 'DIRECT'}",
+                        movement='RECEIPT',
+                        notes=f"GRN accepted receipt by {request.user.username}",
+                        trigger_resume=True,
+                    )
+                if rejected > Decimal('0.0000'):
+                    stock.receive(
+                        prod,
+                        'RTV-QUARANTINE',
+                        rejected,
+                        unit_cost,
+                        reference=f"RTV-{po.po_number if po else 'DIRECT'}",
+                        movement='RECEIPT',
+                        notes=f"GRN rejected stock quarantined by {request.user.username}",
+                        trigger_resume=False,
+                    )
+                if po and accepted > Decimal('0.0000'):
+                    po_item = po.items.filter(product=prod).first()
+                    if po_item:
+                        new_received = min(po_item.quantity_ordered, po_item.quantity_received + accepted)
+                        po_item.quantity_received = new_received
+                        po_item.save()
+            messages.success(request, f"GRN recorded: {accepted} accepted to {location}, {rejected} quarantined to RTV-QUARANTINE.")
+            return redirect('po_list')
+    else:
+        form = GRNReceiptForm()
+
+    return render(request, 'core/grn_form.html', {'form': form})
+
+
+class ShopFloorWorkOrderListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    """Slice C: Paginated shop-floor production list."""
+    permission_required = 'core.view_workorder'
+    raise_exception = True
+    model = WorkOrder
+    template_name = 'core/shopfloor_list.html'
+    paginate_by = 50
+    queryset = WorkOrder.objects.select_related('product').order_by('-work_order_id')
+
+
+@login_required
+@require_POST
+@permission_required('core.can_start_production', raise_exception=True)
+def shopfloor_start_view(request, wo_id):
+    """Slice C: Start production (allocates stock or places on shortage hold)."""
+    wo = get_object_or_404(WorkOrder, pk=wo_id)
+    try:
+        ok, msg = wo.start_production()
+        messages.success(request, msg) if ok else messages.warning(request, msg)
+    except ValidationError as exc:
+        messages.error(request, str(exc))
+    return redirect('shopfloor_list')
+
+
+@login_required
+@require_POST
+@permission_required('core.change_workorderinstruction', raise_exception=True)
+def shopfloor_consume_view(request, wo_id):
+    """Slice C: Log incremental raw-material consumption on an active Work Order."""
+    from .forms import ShopFloorConsumptionForm
+    from core.services import stock
+
+    wo = get_object_or_404(WorkOrder, pk=wo_id)
+    if wo.status != 'IN_PROGRESS':
+        messages.error(request, f"Work Order {wo.work_order_code} is not IN_PROGRESS.")
+        return redirect('shopfloor_list')
+
+    form = ShopFloorConsumptionForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Invalid consumption payload.")
+        return redirect('shopfloor_list')
+
+    line = wo.material_lines.filter(component_id=form.cleaned_data['component_id']).first()
+    if not line:
+        messages.error(request, "Component not found on Work Order.")
+        return redirect('shopfloor_list')
+
+    qty = form.cleaned_data['quantity']
+    try:
+        with transaction.atomic():
+            stock.consume_reserved(
+                line.component,
+                wo.source_location or 'Main Warehouse',
+                qty,
+                reference=wo.work_order_code or f'WO-{wo.pk}',
+                work_order=wo,
+                notes=f"Shop-floor form consumption by {request.user.username}",
+            )
+            line.quantity_actual = (line.quantity_actual or Decimal('0.0000')) + qty
+            line.deducted_quantity = (line.deducted_quantity or Decimal('0.0000')) + qty
+            line.save(update_fields=['quantity_actual', 'deducted_quantity'])
+        messages.success(request, f"Logged consumption of {qty} {line.component.name}.")
+    except stock.InsufficientStock as exc:
+        messages.error(request, str(exc))
+    return redirect('shopfloor_list')
+
+
+@login_required
+@require_POST
+@permission_required('core.can_start_production', raise_exception=True)
+def shopfloor_complete_view(request, wo_id):
+    """Slice C: Complete active Work Order and trigger Phase 3 reconciliation."""
+    from .forms import ShopFloorCompleteForm
+
+    wo = get_object_or_404(WorkOrder, pk=wo_id)
+    form = ShopFloorCompleteForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Invalid completion quantity.")
+        return redirect('shopfloor_list')
+
+    try:
+        with transaction.atomic():
+            wo.instructions.filter(status='IN_PROGRESS').update(status='COMPLETED')
+            wo.actual_quantity_produced = form.cleaned_data['actual_quantity_produced']
+            wo.scrap_quantity = form.cleaned_data.get('scrap_quantity') or Decimal('0.0000')
+            wo.scrap_reason = form.cleaned_data.get('scrap_reason') or ''
+            wo.status = 'COMPLETED'
+            wo.production_end_date = wo.production_end_date or timezone.now()
+            wo.save(update_fields=['status', 'production_end_date', 'actual_quantity_produced', 'scrap_quantity', 'scrap_reason'])
+            wo.process_inventory()
+        messages.success(request, f"Completed Work Order {wo.work_order_code}.")
+    except ValidationError as exc:
+        messages.error(request, str(exc))
+    return redirect('shopfloor_list')
+
+
+@login_required
+@require_POST
+@permission_required('core.can_start_production', raise_exception=True)
+def shopfloor_cancel_view(request, wo_id):
+    """Slice C: Cancel an active Work Order and release remaining allocated stock."""
+    from core.services import stock
+
+    wo = get_object_or_404(WorkOrder, pk=wo_id)
+    if wo.status == 'COMPLETED':
+        messages.error(request, "Cannot cancel a COMPLETED Work Order.")
+        return redirect('shopfloor_list')
+
+    with transaction.atomic():
+        location = wo.source_location or 'Main Warehouse'
+        for line in wo.material_lines.select_related('component'):
+            reserved_remaining = (line.quantity_expected or Decimal('0.0000')) - (line.deducted_quantity or Decimal('0.0000'))
+            if reserved_remaining > Decimal('0.0000') and wo.is_inventory_allocated:
+                stock.release(
+                    line.component,
+                    location,
+                    reserved_remaining,
+                    reference=wo.work_order_code or f'WO-{wo.pk}',
+                )
+        wo.status = 'CANCELLED'
+        wo.is_inventory_allocated = False
+        wo.save(update_fields=['status', 'is_inventory_allocated'])
+    messages.info(request, f"Cancelled Work Order {wo.work_order_code} and released allocations.")
+    return redirect('shopfloor_list')
 
 
 

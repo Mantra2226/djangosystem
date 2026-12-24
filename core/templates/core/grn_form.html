@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Goods Receipt Note (GRN){% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Receive Goods (GRN)</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn btn-primary">Record Receipt</button>
+  </form>
+</div>
+{% endblock %}

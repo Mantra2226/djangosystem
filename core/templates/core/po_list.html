@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% block title %}Purchase Orders{% endblock %}
+{% block content %}
+<div class="card d-flex">
+  <h2 style="margin:0;">Purchase Orders</h2>
+  {% if perms.core.add_procurementorder %}<a class="btn btn-primary" href="{% url 'po_create' %}">New PO</a>{% endif %}
+  {% if perms.core.change_procurementorder %}<a class="btn btn-secondary" href="{% url 'grn_receipt' %}">Receive GRN</a>{% endif %}
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>PO #</th><th>Supplier</th><th>Status</th><th>Created By</th><th>Approved By</th><th>Action</th></tr></thead>
+    <tbody>
+      {% for po in object_list %}
+      <tr>
+        <td>{{ po.po_number }}</td>
+        <td>{{ po.supplier.name }}</td>
+        <td>{{ po.status }}</td>
+        <td>{{ po.created_by|default:'-' }}</td>
+        <td>{{ po.approved_by|default:'-' }}</td>
+        <td>
+          {% if po.status == 'DRAFT' and perms.core.change_procurementorder %}
+          <form method="post" action="{% url 'po_approve' po.pk %}" style="display:inline;">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-success">Approve</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6">No purchase orders found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if is_paginated %}
+  <div class="pagination">
+    {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

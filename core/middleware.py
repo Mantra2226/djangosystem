@@ -5,8 +5,11 @@ Intercepts backend exceptions, validation errors, and business lock failures
 occurring during JSON API requests and converts them into standardized JSON error responses.
 """
 
+import logging
 from django.http import JsonResponse
 from django.core.exceptions import ValidationError, PermissionDenied
+
+logger = logging.getLogger(__name__)
 try:
     from rest_framework.exceptions import (
         APIException,
@@ -79,9 +82,10 @@ class ApiExceptionMiddleware:
                     "message": str(exception.detail) if hasattr(exception, 'detail') else str(exception)
                 }, status=exception.status_code)
 
+            logger.exception("Unhandled API exception on %s %s", request.method, request.path, exc_info=exception)
             return JsonResponse({
                 "status": "error",
-                "message": str(exception) or "Internal Operational Error"
+                "message": "Internal Operational Error"
             }, status=500)
 
         return None
