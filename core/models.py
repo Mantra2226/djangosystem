@@ -129,6 +129,20 @@ class PurchaseOrder(models.Model):
     order_date = models.DateField(auto_now_add=True, db_index=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT, db_index=True)
     notes = models.TextField(blank=True, help_text="Delivery instructions or terms")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='created_purchase_orders',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='approved_purchase_orders',
+    )
 
     def update_delivery_status(self, save=True):
         """
@@ -191,7 +205,11 @@ class PurchaseOrder(models.Model):
 
     def clean(self):
         super().clean()
-        
+        if self.created_by_id and self.approved_by_id and self.created_by_id == self.approved_by_id:
+            raise ValidationError({
+                'approved_by': "Maker-checker violation: The user who created a Purchase Order cannot approve it."
+            })
+
         # If an operator sets the status to a received state, check the line items
         if self.status in ['PARTIAL', 'RECEIVED']:
             if self.pk:
@@ -208,7 +226,31 @@ class PurchaseOrder(models.Model):
                               "It must start as 'Draft' or 'Sent to Supplier'."
                 })
 
+    def approve(self, approver):
+        from django.core.exceptions import PermissionDenied
+        if not (approver and getattr(approver, 'is_authenticated', False)):
+            raise PermissionDenied("An authenticated approver is required.")
+        if not (
+            approver.is_superuser
+            or approver.has_perm('core.change_procurementorder')
+            or approver.has_perm('core.can_approve_over_delivery')
+        ):
+            raise PermissionDenied("User lacks permission to approve Purchase Orders.")
+        if self.created_by_id and self.created_by_id == approver.pk:
+            raise ValidationError({
+                'approved_by': "Maker-checker violation: The user who created a Purchase Order cannot approve it."
+            })
+        self.approved_by = approver
+        if self.status == self.Status.DRAFT:
+            self.status = self.Status.SENT
+        self.save()
+        return self
+
     def save(self, *args, **kwargs):
+        if self.created_by_id and self.approved_by_id and self.created_by_id == self.approved_by_id:
+            raise ValidationError({
+                'approved_by': "Maker-checker violation: The user who created a Purchase Order cannot approve it."
+            })
         with transaction.atomic():
             if not self.po_number:
                 ref_date = self.order_date or timezone.now()
@@ -295,6 +337,25 @@ class ProcurementOrder(models.Model):
     delivery_date = models.DateTimeField(null=True, blank=True, editable=False, help_text="Automatically captures when status changes to Delivered.")
     status = models.CharField(max_length=255, choices=Status.choices, default=Status.PENDING, db_index=True)   
     delivery_location = models.CharField(max_length=255, default='Main Warehouse')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='created_procurement_orders',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='approved_procurement_orders',
+    )
+
+    class Meta:
+        permissions = [
+            ('can_approve_over_delivery', 'Can approve over-deliveries'),
+        ]
 
     # Tracking changes for calculations
     def __init__(self, *args, **kwargs):
@@ -311,6 +372,10 @@ class ProcurementOrder(models.Model):
 
     def clean(self):
         super().clean()
+        if self.created_by_id and self.approved_by_id and self.created_by_id == self.approved_by_id:
+            raise ValidationError({
+                'approved_by': "Maker-checker violation: The user who created a Procurement Order cannot approve it."
+            })
         if self.product and self.product.product_type == 'FINISHED':
             raise ValidationError({'product': 'Finished products are manufactured internally. Use a production order instead of a procurement order for finished products.'})
         
@@ -408,6 +473,32 @@ class ProcurementOrder(models.Model):
             if po and po.pk:
                 po.sync_received_quantities()
 
+    def approve_over_delivery(self, approver, notes=''):
+        from django.core.exceptions import PermissionDenied
+        from core.services.logging_service import log_execution_event
+        if not (approver and getattr(approver, 'is_authenticated', False) and approver.has_perm('core.can_approve_over_delivery')):
+            raise PermissionDenied("User lacks 'core.can_approve_over_delivery' permission.")
+        if self.created_by_id and self.created_by_id == approver.pk:
+            raise ValidationError({
+                'approved_by': "Maker-checker violation: The user who created a Procurement Order cannot approve it."
+            })
+        with transaction.atomic():
+            self.approved_by = approver
+            self.save()
+            log_execution_event(
+                process_type='OVER_DELIVERY_APPROVAL',
+                message=f"Approved over-delivery on Procurement Order #{self.procurement_order_id}.",
+                level='INFO',
+                details={
+                    'procurement_order_id': self.procurement_order_id,
+                    'created_by_id': self.created_by_id,
+                    'approved_by_id': approver.pk,
+                    'notes': notes or '',
+                },
+                logged_by=approver,
+            )
+        return self
+
     def __str__(self):
         return f"PO #{self.procurement_order_id} - {self.product.name} ({self.status})"           
                
@@ -431,6 +522,9 @@ class Inventory(models.Model):
         # Prevents duplicate tracking entries for the exact same material in the exact same warehouse room
         unique_together = ('product', 'location')
         verbose_name_plural = "Inventory"
+        permissions = [
+            ('can_adjust_stock', 'Can adjust stock'),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(quantity_available__gte=Decimal('0.00')),
@@ -448,6 +542,104 @@ class Inventory(models.Model):
 
     def __str__(self):
         return f"{self.product.sku} - {self.location}: {self.quantity_available} (Valued at ${self.total_valuation})"
+
+
+class StockAdjustment(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending Approval'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    adjustment_id = models.AutoField(primary_key=True)
+    product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='stock_adjustments')
+    location = models.CharField(max_length=255, default='Main Warehouse')
+    quantity_delta = models.DecimalField(max_digits=14, decimal_places=4)
+    reason = models.CharField(max_length=255)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='created_stock_adjustments',
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='approved_stock_adjustments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    def clean(self):
+        super().clean()
+        if self.quantity_delta is not None and self.quantity_delta == Decimal('0.0000'):
+            raise ValidationError({'quantity_delta': 'Stock adjustment delta cannot be zero.'})
+        if self.created_by_id and self.approved_by_id and self.created_by_id == self.approved_by_id:
+            raise ValidationError({
+                'approved_by': 'Maker-checker violation: The creator of a stock adjustment cannot approve their own adjustment.'
+            })
+        if self.status == self.Status.APPROVED and not self.approved_by_id:
+            raise ValidationError({
+                'approved_by': 'An approved stock adjustment requires an authorizing approver.'
+            })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def approve(self, approver):
+        from django.core.exceptions import PermissionDenied
+        from core.services import stock
+        from core.services.logging_service import log_execution_event
+
+        if not (approver and getattr(approver, 'is_authenticated', False) and approver.has_perm('core.can_adjust_stock')):
+            raise PermissionDenied("User lacks 'core.can_adjust_stock' permission to approve stock adjustments.")
+        if self.status == self.Status.APPROVED:
+            raise ValidationError("Stock adjustment has already been approved.")
+        if self.created_by_id and self.created_by_id == approver.pk:
+            raise ValidationError({
+                'approved_by': 'Maker-checker violation: The creator of a stock adjustment cannot approve their own adjustment.'
+            })
+
+        with transaction.atomic():
+            self.approved_by = approver
+            self.approved_at = timezone.now()
+            self.status = self.Status.APPROVED
+            self.save()
+            tx = stock.adjust(
+                self.product,
+                self.location,
+                self.quantity_delta,
+                reference=f"ADJ-{self.adjustment_id}",
+                notes=self.reason,
+                created_by=self.created_by,
+                approved_by=approver,
+            )
+            log_execution_event(
+                process_type='STOCK_ADJUSTMENT',
+                message=(
+                    f"Approved stock adjustment #{self.adjustment_id} ({self.quantity_delta} "
+                    f"of {self.product.name} at {self.location})."
+                ),
+                level='INFO',
+                details={
+                    'adjustment_id': self.adjustment_id,
+                    'product_id': self.product_id,
+                    'location': self.location,
+                    'quantity_delta': str(self.quantity_delta),
+                    'created_by_id': self.created_by_id,
+                    'approved_by_id': approver.pk,
+                    'transaction_id': tx.transaction_id if tx else None,
+                },
+                logged_by=approver,
+            )
+        return self
+
+    def __str__(self):
+        return f"ADJ #{self.adjustment_id} - {self.product.name} ({self.quantity_delta}) [{self.status}]"
 class StockTransaction(models.Model):
     TRANSACTION_TYPE_CHOICES = [
         ('RECEIPT', 'Goods Receipt (Supplier Purchase)'),
@@ -1541,7 +1733,6 @@ class WorkOrder(models.Model):
     class Meta:
         permissions = [
             ('can_start_production', 'Can start production on work orders'),
-            ('can_resolve_shortage', 'Can resolve shortage on work orders'),
         ]
 
     def __str__(self):
@@ -2228,6 +2419,11 @@ class ProductionOrder(models.Model):
             if is_transitioning_to_completed:
                 self.complete_production()
                 
+    class Meta:
+        permissions = [
+            ('can_resolve_shortage', 'Can resolve MRP shortages'),
+        ]
+
     def __str__(self):
         code = self.production_order_code or f"POC-{self.production_order_id:04d}"
         wo_code = "Unlinked (No WO)"
@@ -3752,6 +3948,11 @@ class FinanceEntry(models.Model):
         self.full_clean()
         super().save(*args, **kwargs)
 
+    class Meta:
+        permissions = [
+            ('view_financial_reports', 'Can view financial reports'),
+        ]
+
     def __str__(self):
         return f"{self.entry_code or f'FE-#{self.finance_entry_id}'} - {self.get_entry_type_display()} (KES {self.amount:,.2f})"
 
@@ -3766,6 +3967,8 @@ class ProcessExecutionLog(models.Model):
         ('RECONCILIATION', 'Stock & Consumption Reconciliation'),
         ('ORDER_SYNC', 'Database & Order Synchronization'),
         ('AVCO_RECALCULATION', 'AVCO Recalculation'),
+        ('STOCK_ADJUSTMENT', 'Manual Stock Adjustment Approval'),
+        ('OVER_DELIVERY_APPROVAL', 'Over-Delivery Exception Approval'),
     ]
 
     LEVEL_CHOICES = [

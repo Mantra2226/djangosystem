@@ -27,8 +27,9 @@ class RoleBasedAuthorizationTestCase(TestCase):
         self.site = AdminSite()
         self.admin = WorkOrderAdmin(WorkOrder, self.site)
 
-        # Retrieve seeded groups from migration 0038
-        self.operator_group = Group.objects.get(name='Shop-Floor Operator')
+        from django.core.management import call_command
+        call_command('setup_roles')
+        self.operator_group = Group.objects.get(name='Shop Floor Operator')
         self.supervisor_group = Group.objects.get(name='Production Supervisor')
 
         # 1. Shop-Floor Operator User

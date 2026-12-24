@@ -782,7 +782,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_po_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -799,7 +799,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_inbound_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -819,7 +819,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_downscale_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -839,7 +839,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_build_child_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -859,7 +859,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_hold_active_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -879,7 +879,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def action_resolve_override_view(self, request, object_id, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         po = get_object_or_404(ProductionOrder, pk=object_id)
         item = get_object_or_404(ProductionOrderItem, pk=item_id, production_order=po)
@@ -897,7 +897,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def resolve_item_po_view(self, request, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         item = get_object_or_404(ProductionOrderItem, pk=item_id)
         po = item.production_order
@@ -913,7 +913,7 @@ class ProductionOrderAdmin(ModelAdmin):
     def resolve_item_override_view(self, request, item_id):
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
-        if not request.user.has_perm('core.change_productionorder'):
+        if not request.user.has_perm('core.can_resolve_shortage'):
             raise PermissionDenied
         item = get_object_or_404(ProductionOrderItem, pk=item_id)
         po = item.production_order
@@ -1701,7 +1701,11 @@ class CustomerAdmin(ModelAdmin):
         form_payment_date = request.POST.get('payment_date', timezone.now().strftime('%Y-%m-%d'))
 
         if request.method == 'POST':
-            if not (request.user.is_superuser or request.user.has_perm('core.can_record_sales_payment') or request.user.is_staff):
+            if not (
+                request.user.is_superuser
+                or request.user.has_perm('core.add_salesinvoicepayments')
+                or request.user.groups.filter(name='Billing Officer').exists()
+            ):
                 raise PermissionDenied("You do not have permission to record customer deposit settlements.")
 
             amount_str = request.POST.get('amount', '').strip()
@@ -2599,7 +2603,7 @@ class WorkOrderAdmin(OpenPyXLExportMixin, ModelAdmin):
         if obj and obj.status == 'COMPLETED' and not request.user.is_superuser:
             return [f.name for f in self.model._meta.fields]
 
-        if not request.user.is_superuser and request.user.groups.filter(name='Shop-Floor Operator').exists():
+        if not request.user.is_superuser and request.user.groups.filter(name='Shop Floor Operator').exists():
             return ['order_code', 'product', 'target_quantity', 'status', 'category', 'parent_work_order', 'bill_of_material']
 
         return super().get_readonly_fields(request, obj)

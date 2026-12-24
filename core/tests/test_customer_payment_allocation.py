@@ -26,7 +26,7 @@ class CustomerPaymentAllocationTests(APITestCase):
         # 1. Groups & Users
         self.billing_group, _ = Group.objects.get_or_create(name='Billing Officer')
         self.sales_group, _ = Group.objects.get_or_create(name='Sales Representative')
-        self.operator_group, _ = Group.objects.get_or_create(name='Shop-Floor Operator')
+        self.operator_group, _ = Group.objects.get_or_create(name='Shop Floor Operator')
 
         self.superuser = User.objects.create_superuser(
             username='admin_user',

@@ -33,7 +33,7 @@ class ShopFloorAPITestCase(TestCase):
         # ---------------------------------------------------------------------
         # 1. User and Role Setup
         # ---------------------------------------------------------------------
-        self.operator_group, _ = Group.objects.get_or_create(name='Shop-Floor Operator')
+        self.operator_group, _ = Group.objects.get_or_create(name='Shop Floor Operator')
         self.supervisor_group, _ = Group.objects.get_or_create(name='Production Supervisor')
 
         # Operator User

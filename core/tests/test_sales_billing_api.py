@@ -31,7 +31,7 @@ class SalesBillingAPITests(APITestCase):
         self.sales_group, _ = Group.objects.get_or_create(name='Sales Representative')
         self.billing_group, _ = Group.objects.get_or_create(name='Billing Officer')
         self.supervisor_group, _ = Group.objects.get_or_create(name='Production Supervisor')
-        self.operator_group, _ = Group.objects.get_or_create(name='Shop-Floor Operator')
+        self.operator_group, _ = Group.objects.get_or_create(name='Shop Floor Operator')
 
         # 2. Create Users
         self.superuser = User.objects.create_superuser(

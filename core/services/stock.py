@@ -526,11 +526,23 @@ def adjust(
     movement='ADJUSTMENT',
     work_order=None,
     notes='',
+    created_by=None,
+    approved_by=None,
 ):
     """
     Apply a positive or negative manual/supervisor stock adjustment without
     modifying unit_cost. Negative deltas enforce the non-negative floor.
+    When approved_by is supplied (manual stock adjustment), enforces
+    core.can_adjust_stock and maker-checker separation (created_by != approved_by).
     """
+    from django.core.exceptions import PermissionDenied, ValidationError
+
+    if approved_by is not None:
+        if not (getattr(approved_by, 'is_authenticated', False) and approved_by.has_perm('core.can_adjust_stock')):
+            raise PermissionDenied("Approver lacks 'core.can_adjust_stock' permission.")
+        if created_by is not None and getattr(created_by, 'pk', created_by) == getattr(approved_by, 'pk', approved_by):
+            raise ValidationError("Maker-checker violation: created_by and approved_by cannot be the same user.")
+
     delta_dec = _require_decimal(delta, 'delta')
     if delta_dec == Decimal('0.00'):
         return None

@@ -298,7 +298,7 @@ from rest_framework import serializers
 
 class MaterialLogSerializer(serializers.Serializer):
     """
-    Validates shop-floor operator real-time material consumption logging payloads.
+    Validates shop floor operator real-time material consumption logging payloads.
     """
     component_id = serializers.IntegerField(required=True)
     quantity_actual = serializers.DecimalField(

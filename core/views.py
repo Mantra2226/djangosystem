@@ -4,7 +4,6 @@ from django.views.decorators.http import require_POST
 from django.contrib import messages
 from django.http import JsonResponse, HttpResponse
 from django.core.exceptions import ValidationError
-from django.contrib.admin.views.decorators import staff_member_required
 from .models import (
     DispatchRecord, ProcurementOrder, Product, Supplier, Inventory, 
     ProductionOrder, SalesInvoice, Return, MaterialVarianceRecord, FinanceEntry, 
@@ -70,7 +69,7 @@ def generate_work_order_instructions(work_order):
         )
 
 
-@staff_member_required
+@permission_required('core.view_procurementorder', raise_exception=True)
 def po_products_json(request):
     """
     JSON endpoint used by the ProcurementOrder admin form's client-side JS.
@@ -114,7 +113,7 @@ def po_products_json(request):
 
 
 @require_POST
-@permission_required('core.change_productionorder', raise_exception=True)
+@permission_required('core.can_resolve_shortage', raise_exception=True)
 def mrp_resolve_action(request):
     """
     HTTP Handler for executing tailored MRP resolution pathways from Admin/Dashboard.
@@ -217,7 +216,7 @@ def mrp_resolve_action(request):
         return redirect(reverse('admin:core_productionorder_change', args=[po.pk]))
 
 
-@staff_member_required
+@permission_required('core.view_financial_reports', raise_exception=True)
 def reports_dashboard_view(request):
     """
     Executive Reporting Analytics Dashboard.
@@ -270,7 +269,7 @@ def reports_dashboard_view(request):
     return render(request, 'core/reports_dashboard.html', context)
 
 
-@staff_member_required
+@permission_required('core.view_financial_reports', raise_exception=True)
 def export_financial_analytics_excel(request):
     """
     Dual-Stream Executive Dashboard Export: Financial Analytics (.xlsx)
@@ -408,7 +407,7 @@ def export_financial_analytics_excel(request):
     return build_multi_sheet_workbook(sheets, filename_prefix='financial_analytics')
 
 
-@staff_member_required
+@permission_required('core.view_financial_reports', raise_exception=True)
 def export_shopfloor_analytics_excel(request):
     """
     Dual-Stream Executive Dashboard Export: Shop-Floor Analytics (.xlsx)
@@ -622,7 +621,7 @@ class WorkOrderViewSet(mixins.ListModelMixin,
     @action(detail=True, methods=['post'], url_path='log-material')
     def log_material(self, request, pk=None):
         """
-        Shop-Floor Operator endpoint for logging actual consumed material on active Work Orders.
+        Shop Floor Operator endpoint for logging actual consumed material on active Work Orders.
         Executes Phase 2 incremental delta deductions against warehouse inventory under row locks.
         """
         work_order = self.get_object()  # Enforces IsWorkOrderActiveForLogging object permission

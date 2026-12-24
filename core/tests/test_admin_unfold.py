@@ -62,7 +62,7 @@ class UnfoldAdminIntegrationTests(TestCase):
             password='Password123!',
             is_staff=True
         )
-        self.operator_group, _ = Group.objects.get_or_create(name='Shop-Floor Operator')
+        self.operator_group, _ = Group.objects.get_or_create(name='Shop Floor Operator')
         self.operator_user.groups.add(self.operator_group)
 
         # Setup standard catalog items
