@@ -116,7 +116,7 @@ class ExcelExportEngineTestCase(TestCase):
         self.inv_fg = Inventory.objects.filter(product=self.finished_prod).first()
         self.inv_fg.quantity_available = Decimal('50.00')
         self.inv_fg.unit_cost = Decimal('12.00')
-        self.inv_fg.location = 'Finished Goods Bay'
+        self.inv_fg.location = 'Main Warehouse'
         self.inv_fg.save()
 
         # Work Order

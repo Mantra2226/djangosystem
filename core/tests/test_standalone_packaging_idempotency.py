@@ -79,37 +79,37 @@ class StandalonePackagingIdempotencyTestCase(TestCase):
             product=self.calcium_carb,
             quantity_available=Decimal("1000.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Raw Material Bay"
+            location="Main Warehouse"
         )
         self.inv_oil = Inventory.objects.create(
             product=self.linseed_oil,
             quantity_available=Decimal("200.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Liquid Storage"
+            location="Main Warehouse"
         )
         self.inv_bulk = Inventory.objects.create(
             product=self.bulk_putty,
             quantity_available=Decimal("250.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Intermediate Store"
+            location="Main Warehouse"
         )
         self.inv_tin = Inventory.objects.create(
             product=self.empty_tin,
             quantity_available=Decimal("100.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Packaging Bay"
+            location="Main Warehouse"
         )
         self.inv_lid = Inventory.objects.create(
             product=self.tin_lid,
             quantity_available=Decimal("100.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Packaging Bay"
+            location="Main Warehouse"
         )
         self.inv_label = Inventory.objects.create(
             product=self.product_label,
             quantity_available=Decimal("100.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Packaging Bay"
+            location="Main Warehouse"
         )
         self.inv_finished, _ = Inventory.objects.get_or_create(
             product=self.finished_putty_tin,

@@ -167,13 +167,20 @@ class MRPEngineTestCase(TestCase):
             status="ON_HOLD_SHORTAGE"
         )
 
-        # Need 4 steel frames. Add 5 steel frames to inventory
-        inv, _ = Inventory.objects.get_or_create(product=self.inter_good, defaults={"quantity_available": Decimal("0.00")})
-        inv.quantity_available = Decimal("5.00")
-        inv.save() # Triggers post-save signal!
+        # Need 4 steel frames. Add 5 steel frames to inventory via stock.receive (CON-02)
+        from core.services import stock
+        with self.captureOnCommitCallbacks(execute=True):
+            stock.receive(
+                self.inter_good,
+                "Main Warehouse",
+                Decimal("5.00"),
+                Decimal("10.00"),
+                reference="TEST-AUTO-RESUME",
+                trigger_resume=True,
+            )
 
         po.refresh_from_db()
-        self.assertEqual(po.status, "IN_PROGRESS")
+        self.assertEqual(po.status, "MRP_RESOLVED")
         self.assertIn("MRP AUTO-RESUMED", po.notes)
 
     def test_work_order_material_line_enhanced_variance(self):
@@ -938,10 +945,10 @@ class TwoStageManufacturingTestCase(TestCase):
         self.assertEqual(pack_wo4.parent_work_order, existing_bulk)
 
         # 6. Test resolve_bulk_shortage('DOWNSCALE_TARGET') with available bulk stock
-        Inventory.objects.create(
+        Inventory.objects.update_or_create(
             product=self.bulk_sauce,
-            quantity_available=Decimal("1.50"),
-            location="Main Warehouse"
+            location="Main Warehouse",
+            defaults={"quantity_available": Decimal("1.50")},
         )
         pack_wo3 = WorkOrder.objects.create(
             product=self.bottled_sauce,
@@ -1187,10 +1194,10 @@ class TwoStageManufacturingTestCase(TestCase):
         self.assertIsNotNone(pack_wo.parent_work_order)
 
         # Test downscale-target route (add some bulk stock first)
-        Inventory.objects.create(
+        Inventory.objects.update_or_create(
             product=self.bulk_sauce,
-            quantity_available=Decimal("2.00"),
-            location="Main Warehouse"
+            location="Main Warehouse",
+            defaults={"quantity_available": Decimal("2.00")},
         )
         pack_wo2 = WorkOrder.objects.create(
             product=self.bottled_sauce,
@@ -1279,14 +1286,20 @@ class TwoStageManufacturingTestCase(TestCase):
 
     def test_process_inventory_saves_actual_quantity_produced_to_inventory(self):
         """Tests that process_inventory saves actual_quantity_produced to inventory instead of target yield when completed."""
+        Inventory.objects.update_or_create(
+            product=self.bulk_sauce,
+            location="Main Warehouse",
+            defaults={"quantity_available": Decimal("50.00")},
+        )
         wo = WorkOrder.objects.create(
             product=self.bottled_sauce,
             bill_of_material=self.finished_bom,
             quantity_produced=Decimal("100.00"),
             actual_quantity_produced=Decimal("95.00"),
             production_start_date=timezone.now().date(),
-            status='IN_PROGRESS'
+            status='DRAFT'
         )
+        wo.start_production()
 
         # Complete all instruction steps
         wo.instructions.update(status='COMPLETED')

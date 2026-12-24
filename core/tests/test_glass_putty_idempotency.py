@@ -65,31 +65,33 @@ class GlassPuttyManufacturingIdempotencyTestCase(TestCase):
             product=self.calcium_carb,
             quantity_available=Decimal("1000.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Raw Material Bay"
+            location="Main Warehouse"
         )
         self.inv_oil = Inventory.objects.create(
             product=self.linseed_oil,
             quantity_available=Decimal("200.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Liquid Storage"
+            location="Main Warehouse"
         )
         self.inv_tin = Inventory.objects.create(
             product=self.empty_tin,
             quantity_available=Decimal("100.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Packaging Bay"
+            location="Main Warehouse"
         )
         self.inv_bulk = Inventory.objects.create(
             product=self.bulk_putty,
             quantity_available=Decimal("0.00"),
             quantity_allocated=Decimal("0.00"),
-            location="Mixing Floor"
+            location="Main Warehouse"
         )
-        self.inv_finished = Inventory.objects.create(
+        self.inv_finished, _ = Inventory.objects.update_or_create(
             product=self.finished_putty_tin,
-            quantity_available=Decimal("0.00"),
-            quantity_allocated=Decimal("0.00"),
-            location="Finished Goods Warehouse"
+            location="Main Warehouse",
+            defaults={
+                "quantity_available": Decimal("0.00"),
+                "quantity_allocated": Decimal("0.00"),
+            },
         )
 
         # 5. BOMs:
