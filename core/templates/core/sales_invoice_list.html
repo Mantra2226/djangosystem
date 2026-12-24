@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% load erp_filters %}
+{% block title %}Sales Invoices{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Sales Invoices</h2>
+  <table class="table">
+    <thead><tr><th>Invoice #</th><th>Customer</th><th>Date</th><th>Status</th><th>Subtotal</th><th>Tax</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead>
+    <tbody>
+      {% for inv in object_list %}
+      <tr>
+        <td><a href="{% url 'sales_invoice_detail' inv.pk %}">{{ inv.invoice_number }}</a></td>
+        <td>{{ inv.customer.customer_name|default:'N/A' }}</td>
+        <td>{{ inv.invoice_date }}</td>
+        <td><span class="badge">{{ inv.status }}</span></td>
+        <td>{{ inv.subtotal|ksh }}</td>
+        <td>{{ inv.tax_amount|ksh }}</td>
+        <td>{{ inv.total_amount|ksh }}</td>
+        <td>{{ inv.total_paid|ksh }}</td>
+        <td>{{ inv.remaining_balance|ksh }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="9">No invoices found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if is_paginated %}
+  <div class="pagination">
+    {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

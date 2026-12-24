@@ -1,0 +1,80 @@
+{% extends 'base.html' %}
+{% load erp_filters %}
+{% block title %}Invoice {{ invoice.invoice_number }}{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="d-flex">
+    <h2 style="margin:0;">Invoice {{ invoice.invoice_number }}</h2>
+    <span class="badge">{{ invoice.status }}</span>
+  </div>
+  {% if invoice.status != 'DRAFT' %}
+    <div class="alert alert-info" style="margin-top:0.75rem;">
+      Posted Invoice Immutability Active (FIN-07): Financial amounts and lines are locked. Use Credit Notes for adjustments.
+    </div>
+  {% endif %}
+  <h3>KRA eTIMS Fiscal Readiness Summary</h3>
+  <table class="table">
+    <tbody>
+      <tr><th>Document Number</th><td>{{ invoice.invoice_number }}</td><th>Issue Date</th><td>{{ invoice.invoice_date }}</td></tr>
+      <tr><th>Customer</th><td>{{ invoice.customer.customer_name|default:'N/A' }}</td><th>Customer Contact / KRA PIN Ref</th><td>{{ invoice.customer.contact_info|default:'Pending KRA PIN' }}</td></tr>
+      <tr><th>Net Subtotal</th><td>{{ invoice.subtotal|ksh }}</td><th>VAT / Tax Amount</th><td>{{ invoice.tax_amount|ksh }}</td></tr>
+      <tr><th>Grand Total</th><td>{{ invoice.total_amount|ksh }}</td><th>Remaining Balance</th><td>{{ invoice.remaining_balance|ksh }}</td></tr>
+    </tbody>
+  </table>
+  {% if invoice.lines.all %}
+  <h3 style="margin-top:1rem;">Itemized Lines</h3>
+  <table class="table">
+    <thead><tr><th>Product</th><th>Qty</th><th>Unit Price</th><th>Tax %</th><th>Subtotal</th><th>Total</th></tr></thead>
+    <tbody>
+      {% for line in invoice.lines.all %}
+      <tr>
+        <td>{{ line.product.name }}</td>
+        <td>{{ line.quantity }}</td>
+        <td>{{ line.unit_price|ksh }}</td>
+        <td>{{ line.tax_rate }}%</td>
+        <td>{{ line.subtotal|ksh }}</td>
+        <td>{{ line.total_price|ksh }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+{% if invoice.status == 'DRAFT' and perms.core.change_salesinvoice %}
+<div class="card">
+  <h3>Edit Draft / Post Invoice</h3>
+  <form method="post" action="{% url 'sales_invoice_edit' invoice.pk %}">
+    {% csrf_token %}
+    {{ edit_form.as_p }}
+    <button type="submit" class="btn btn-secondary">Update Draft</button>
+  </form>
+  <form method="post" action="{% url 'sales_invoice_post' invoice.pk %}" style="margin-top:0.5rem;">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Post Invoice (Lock &amp; Post Revenue)</button>
+  </form>
+</div>
+{% endif %}
+
+{% if invoice.status != 'DRAFT' and invoice.status != 'CANCELLED' and perms.core.add_salesinvoicepayments %}
+<div class="card">
+  <h3>Record Payment (Posts RECEIPT / ACCOUNTS_RECEIVABLE)</h3>
+  <form method="post" action="{% url 'sales_invoice_pay' invoice.pk %}">
+    {% csrf_token %}
+    {{ payment_form.as_p }}
+    <button type="submit" class="btn btn-success">Record Payment</button>
+  </form>
+</div>
+{% endif %}
+
+{% if invoice.status != 'DRAFT' and invoice.status != 'CANCELLED' and perms.core.add_creditnote %}
+<div class="card">
+  <h3>Issue Credit Note</h3>
+  <form method="post" action="{% url 'sales_invoice_credit_note' invoice.pk %}">
+    {% csrf_token %}
+    {{ credit_note_form.as_p }}
+    <button type="submit" class="btn btn-danger">Issue Credit Note</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

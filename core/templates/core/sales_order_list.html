@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% load erp_filters %}
+{% block title %}Sales Orders{% endblock %}
+{% block content %}
+<div class="card d-flex">
+  <h2 style="margin:0;">Sales Orders</h2>
+  {% if perms.core.add_salesorder %}<a class="btn btn-primary" href="{% url 'sales_order_create' %}">New Sales Order</a>{% endif %}
+  {% if perms.core.add_dispatchrecord %}<a class="btn btn-secondary" href="{% url 'dispatch_create' %}">New Dispatch</a>{% endif %}
+  {% if perms.core.add_return %}<a class="btn btn-secondary" href="{% url 'return_create' %}">New RMA Return</a>{% endif %}
+</div>
+<div class="card">
+  <table class="table">
+    <thead><tr><th>Order #</th><th>Customer</th><th>Policy</th><th>Status</th><th>Action</th></tr></thead>
+    <tbody>
+      {% for so in object_list %}
+      <tr>
+        <td>{{ so.order_number }}</td>
+        <td>{{ so.customer.customer_name }}</td>
+        <td>{{ so.invoicing_policy }}</td>
+        <td><span class="badge">{{ so.status }}</span></td>
+        <td>
+          {% if so.status != 'CANCELLED' and perms.core.change_salesorder %}
+          <form method="post" action="{% url 'sales_order_confirm' so.pk %}" style="display:inline;">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-success">Confirm / Invoice</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5">No sales orders found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if is_paginated %}
+  <div class="pagination">
+    {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

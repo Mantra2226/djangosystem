@@ -45,6 +45,22 @@ urlpatterns = [
     path('production/work-orders/<int:wo_id>/complete/', views.shopfloor_complete_view, name='shopfloor_complete'),
     path('production/work-orders/<int:wo_id>/cancel/', views.shopfloor_cancel_view, name='shopfloor_cancel'),
 
+    # Gate 4 Slice D: Sales, Dispatch, Invoicing, Payments, Credit Notes & Returns
+    path('sales/orders/', views.SalesOrderListView.as_view(), name='sales_order_list'),
+    path('sales/orders/new/', views.sales_order_create_view, name='sales_order_create'),
+    path('sales/orders/<int:so_id>/confirm/', views.sales_order_confirm_view, name='sales_order_confirm'),
+    path('sales/dispatches/new/', views.dispatch_create_view, name='dispatch_create'),
+    path('sales/invoices/', views.SalesInvoiceListView.as_view(), name='sales_invoice_list'),
+    path('sales/invoices/<int:invoice_id>/', views.sales_invoice_detail_view, name='sales_invoice_detail'),
+    path('sales/invoices/<int:invoice_id>/edit/', views.sales_invoice_edit_view, name='sales_invoice_edit'),
+    path('sales/invoices/<int:invoice_id>/post/', views.sales_invoice_post_view, name='sales_invoice_post'),
+    path('sales/invoices/<int:invoice_id>/pay/', views.sales_invoice_pay_view, name='sales_invoice_pay'),
+    path('sales/invoices/<int:invoice_id>/credit-note/', views.sales_invoice_credit_note_view, name='sales_invoice_credit_note'),
+    path('sales/returns/new/', views.return_create_view, name='return_create'),
+
+    # Gate 4 Slice E: Ledger-Derived Financial Reports
+    path('reports/ledger/', views.ledger_reports_view, name='ledger_reports'),
+
     # Backward-compatible URL aliases
     path('home/', views.home, name='home_alias'),
     path('home.html', views.index, name='home.html'),

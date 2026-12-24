@@ -22,11 +22,15 @@
     {% if perms.core.view_workorder %}
       <a class="nav-link" href="{% url 'shopfloor_list' %}">Production</a>
     {% endif %}
-    {% if perms.core.view_salesorder or perms.core.view_salesinvoice %}
-      <a class="nav-link" href="{% url 'admin:core_salesorder_changelist' %}">Sales &amp; Billing</a>
+    {% if perms.core.view_salesorder %}
+      <a class="nav-link" href="{% url 'sales_order_list' %}">Sales Orders</a>
+    {% endif %}
+    {% if perms.core.view_salesinvoice %}
+      <a class="nav-link" href="{% url 'sales_invoice_list' %}">Invoices</a>
     {% endif %}
     {% if perms.core.view_financial_reports %}
-      <a class="nav-link" href="{% url 'reports_dashboard' %}">Reports</a>
+      <a class="nav-link" href="{% url 'ledger_reports' %}">Ledger Reports</a>
+      <a class="nav-link" href="{% url 'reports_dashboard' %}">Analytics</a>
     {% endif %}
     <span class="nav-spacer"></span>
     {% if user.is_authenticated %}

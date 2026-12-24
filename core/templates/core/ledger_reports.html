@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% load erp_filters %}
+{% block title %}Ledger Financial Reports{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Ledger-Derived Financial Reports (P&amp;L, COGM, AR/AP Aging)</h2>
+  <form method="get" class="d-flex">
+    <label style="margin:0;">Start Date <input type="date" name="start_date" value="{{ start_date }}"></label>
+    <label style="margin:0;">End Date <input type="date" name="end_date" value="{{ end_date }}"></label>
+    <button type="submit" class="btn btn-primary">Apply Date Filter</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3>1. General Ledger Profit &amp; Loss (Excludes Cash Receipts)</h3>
+  <table class="table">
+    <tbody>
+      <tr><th>Ledger Sales &amp; Operating Revenue (REVENUE)</th><td id="ledger-revenue">{{ ledger_pnl.revenue|ksh }}</td></tr>
+      <tr><th>Cost of Goods Sold (COGS)</th><td>{{ ledger_pnl.cogs|ksh }}</td></tr>
+      <tr><th>Gross Profit</th><td>{{ ledger_pnl.gross_profit|ksh }}</td></tr>
+      <tr><th>Ledger Expenses &amp; Refunds (EXPENSE)</th><td id="ledger-expense">{{ ledger_pnl.expenses|ksh }}</td></tr>
+      <tr><th>Net Operating Income</th><td id="ledger-net-income">{{ ledger_pnl.net_income|ksh }}</td></tr>
+      <tr><th>Memo: Cash Receipts Collected (RECEIPT — Non-P&amp;L)</th><td id="ledger-receipts">{{ ledger_pnl.receipts_memo|ksh }}</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>2. Cost of Goods Manufactured (COGM)</h3>
+  <table class="table">
+    <tbody>
+      <tr><th>Direct Material Cost</th><td>{{ cogm.direct_material_cost|ksh }}</td></tr>
+      <tr><th>Scrap &amp; Variance Impact</th><td>{{ cogm.variance_impact|default:'0.00'|ksh }}</td></tr>
+      <tr><th>Total COGM</th><td>{{ cogm.total_cogm|ksh }}</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>3. Accounts Receivable &amp; Payable Aging</h3>
+  <table class="table">
+    <thead><tr><th>Ledger</th><th>0-30 Days</th><th>31-60 Days</th><th>61-90 Days</th><th>90+ Days</th><th>Total Open</th></tr></thead>
+    <tbody>
+      <tr>
+        <th>Accounts Receivable (Posted Invoices)</th>
+        <td>{{ ar_aging.current_30|ksh }}</td>
+        <td>{{ ar_aging.days_31_60|ksh }}</td>
+        <td>{{ ar_aging.days_61_90|ksh }}</td>
+        <td>{{ ar_aging.days_90_plus|ksh }}</td>
+        <td>{{ ar_aging.total_ar|ksh }}</td>
+      </tr>
+      <tr>
+        <th>Accounts Payable (Purchase Invoices)</th>
+        <td>{{ ap_aging.current_30|ksh }}</td>
+        <td>{{ ap_aging.days_31_60|ksh }}</td>
+        <td>{{ ap_aging.days_61_90|ksh }}</td>
+        <td>{{ ap_aging.days_90_plus|ksh }}</td>
+        <td>{{ ap_aging.total_ap|ksh }}</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>4. General Ledger Journal Entries (Paginated 50/page)</h3>
+  <table class="table">
+    <thead><tr><th>Voucher #</th><th>Date</th><th>Type</th><th>Category</th><th>Reference</th><th>Amount</th></tr></thead>
+    <tbody>
+      {% for entry in page_obj %}
+      <tr>
+        <td>{{ entry.entry_code }}</td>
+        <td>{{ entry.entry_date }}</td>
+        <td>{{ entry.entry_type }}</td>
+        <td>{{ entry.category }}</td>
+        <td>{{ entry.reference_document|default:'-' }}</td>
+        <td>{{ entry.amount|ksh }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6">No ledger entries in selected window.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="pagination">
+    {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?start_date={{ start_date }}&amp;end_date={{ end_date }}&amp;page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-secondary" href="?start_date={{ start_date }}&amp;end_date={{ end_date }}&amp;page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+  </div>
+</div>
+{% endblock %}

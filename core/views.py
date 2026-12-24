@@ -1367,6 +1367,317 @@ def shopfloor_cancel_view(request, wo_id):
     return redirect('shopfloor_list')
 
 
+# =============================================================================
+# GATE 4 SLICES D & E VIEWS (Sales, Dispatch, Invoicing, Returns & Ledger Reports)
+# =============================================================================
+
+class SalesOrderListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    """Slice D: Paginated Sales Order list."""
+    permission_required = 'core.view_salesorder'
+    raise_exception = True
+    model = SalesOrder
+    template_name = 'core/sales_order_list.html'
+    paginate_by = 50
+    queryset = SalesOrder.objects.select_related('customer').order_by('-id')
+
+
+@login_required
+@permission_required('core.add_salesorder', raise_exception=True)
+def sales_order_create_view(request):
+    """Slice D: Create SalesOrder with inline items enforcing positive quantities (FIN-06)."""
+    from .forms import SalesOrderCreateForm, SalesOrderItemFormSet
+
+    if request.method == 'POST':
+        form = SalesOrderCreateForm(request.POST)
+        formset = SalesOrderItemFormSet(request.POST, instance=form.instance)
+        if form.is_valid() and formset.is_valid():
+            try:
+                with transaction.atomic():
+                    so = form.save()
+                    formset.instance = so
+                    formset.save()
+                messages.success(request, f"Created Sales Order {so.order_number}.")
+                return redirect('sales_order_list')
+            except ValidationError as exc:
+                form.add_error(None, str(exc))
+    else:
+        form = SalesOrderCreateForm()
+        formset = SalesOrderItemFormSet(instance=SalesOrder())
+    return render(request, 'core/sales_order_form.html', {'form': form, 'formset': formset})
+
+
+@login_required
+@require_POST
+@permission_required('core.change_salesorder', raise_exception=True)
+def sales_order_confirm_view(request, so_id):
+    """Slice D: Confirm SalesOrder and generate posted invoice when ORDER_BASED."""
+    so = get_object_or_404(SalesOrder, pk=so_id)
+    try:
+        inv = so.confirm_and_generate_invoice()
+        messages.success(request, f"Confirmed {so.order_number}" + (f" -> Invoice {inv.invoice_number}." if inv else "."))
+    except ValidationError as exc:
+        messages.error(request, str(exc))
+    return redirect('sales_order_list')
+
+
+@login_required
+@permission_required('core.add_dispatchrecord', raise_exception=True)
+def dispatch_create_view(request):
+    """Slice D: Create outbound DispatchRecord routing stock deduction via stock.dispatch()."""
+    from .forms import DispatchCreateForm
+
+    if request.method == 'POST':
+        form = DispatchCreateForm(request.POST)
+        if form.is_valid():
+            try:
+                disp = form.save()
+                messages.success(request, f"Recorded Dispatch {disp.dispatch_code}.")
+                return redirect('sales_order_list')
+            except ValidationError as exc:
+                form.add_error(None, str(exc))
+    else:
+        form = DispatchCreateForm()
+    return render(request, 'core/dispatch_form.html', {'form': form})
+
+
+class SalesInvoiceListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    """Slice D: Paginated Sales Invoice list."""
+    permission_required = 'core.view_salesinvoice'
+    raise_exception = True
+    model = SalesInvoice
+    template_name = 'core/sales_invoice_list.html'
+    paginate_by = 50
+    queryset = SalesInvoice.objects.select_related('customer', 'sales_order').order_by('-invoice_id')
+
+
+@login_required
+@permission_required('core.view_salesinvoice', raise_exception=True)
+def sales_invoice_detail_view(request, invoice_id):
+    """Slice D: Commercial invoice detail with KRA eTIMS readiness summary, payment, and CN forms."""
+    from .forms import InvoiceDraftUpdateForm, InvoicePaymentForm, CreditNoteIssueForm
+
+    invoice = get_object_or_404(
+        SalesInvoice.objects.select_related('customer', 'sales_order').prefetch_related('lines__product'),
+        pk=invoice_id,
+    )
+    return render(request, 'core/sales_invoice_detail.html', {
+        'invoice': invoice,
+        'edit_form': InvoiceDraftUpdateForm(instance=invoice),
+        'payment_form': InvoicePaymentForm(),
+        'credit_note_form': CreditNoteIssueForm(),
+    })
+
+
+@login_required
+@require_POST
+@permission_required('core.change_salesinvoice', raise_exception=True)
+def sales_invoice_edit_view(request, invoice_id):
+    """Slice D: Update a DRAFT invoice; rejects edits on POSTED/finalized invoices (FIN-07)."""
+    from .forms import InvoiceDraftUpdateForm
+
+    invoice = get_object_or_404(SalesInvoice, pk=invoice_id)
+    if invoice.status != 'DRAFT':
+        return HttpResponse("Posted invoices are immutable (FIN-07). Issue a Credit Note instead.", status=400)
+
+    form = InvoiceDraftUpdateForm(request.POST, instance=invoice)
+    if form.is_valid():
+        inv = form.save(commit=False)
+        inv.total_amount = (Decimal(str(inv.subtotal or '0.00')) + Decimal(str(inv.tax_amount or '0.00'))).quantize(Decimal('0.01'))
+        try:
+            inv.save()
+            messages.success(request, f"Updated draft invoice {inv.invoice_number}.")
+        except ValidationError as exc:
+            return HttpResponse(str(exc), status=400)
+    return redirect('sales_invoice_detail', invoice_id=invoice.pk)
+
+
+@login_required
+@require_POST
+@permission_required('core.change_salesinvoice', raise_exception=True)
+def sales_invoice_post_view(request, invoice_id):
+    """Slice D: Transition DRAFT invoice to POSTED (becomes immutable and posts single REVENUE/SALES)."""
+    invoice = get_object_or_404(SalesInvoice, pk=invoice_id)
+    try:
+        invoice.transition('POSTED', save=True)
+        messages.success(request, f"Posted invoice {invoice.invoice_number}.")
+    except ValidationError as exc:
+        return HttpResponse(str(exc), status=400)
+    return redirect('sales_invoice_detail', invoice_id=invoice.pk)
+
+
+@login_required
+@require_POST
+@permission_required('core.add_salesinvoicepayments', raise_exception=True)
+def sales_invoice_pay_view(request, invoice_id):
+    """Slice D: Record customer payment (posts RECEIPT/ACCOUNTS_RECEIVABLE, never alters P&L REVENUE)."""
+    from .forms import InvoicePaymentForm
+
+    invoice = get_object_or_404(SalesInvoice, pk=invoice_id)
+    form = InvoicePaymentForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Invalid payment payload.", status=400)
+    try:
+        payment = form.save(commit=False)
+        payment.invoice = invoice
+        payment.save()
+        messages.success(request, f"Recorded payment of {payment.amount} against {invoice.invoice_number}.")
+    except ValidationError as exc:
+        return HttpResponse(str(exc), status=400)
+    return redirect('sales_invoice_detail', invoice_id=invoice.pk)
+
+
+@login_required
+@require_POST
+@permission_required('core.add_creditnote', raise_exception=True)
+def sales_invoice_credit_note_view(request, invoice_id):
+    """Slice D: Issue a posted Credit Note against a posted Sales Invoice."""
+    from .forms import CreditNoteIssueForm
+
+    invoice = get_object_or_404(SalesInvoice, pk=invoice_id)
+    form = CreditNoteIssueForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Invalid credit note payload.", status=400)
+    data = form.cleaned_data
+    with transaction.atomic():
+        cn = CreditNote.objects.create(
+            invoice=invoice,
+            customer=invoice.customer,
+            issue_date=timezone.now().date(),
+            status='DRAFT',
+            reason=data['reason'],
+        )
+        CreditNoteLine.objects.create(
+            credit_note=cn,
+            product=data['product'],
+            quantity=data['quantity'],
+            unit_price=data['unit_price'],
+            tax_rate=data.get('tax_rate') or Decimal('0.00'),
+        )
+        cn.refresh_from_db()
+        cn.status = 'POSTED'
+        cn.save()
+    messages.success(request, f"Issued Credit Note {cn.credit_note_number}.")
+    return redirect('sales_invoice_detail', invoice_id=invoice.pk)
+
+
+@login_required
+@permission_required('core.add_return', raise_exception=True)
+def return_create_view(request):
+    """Slice D: Customer RMA return form enforcing cumulative dispatch ceiling (FIN-08)."""
+    from .forms import ReturnCreateForm
+
+    if request.method == 'POST':
+        form = ReturnCreateForm(request.POST)
+        if form.is_valid():
+            try:
+                ret = form.save()
+                messages.success(request, f"Recorded Return #{ret.return_id}.")
+                return redirect('sales_order_list')
+            except ValidationError as exc:
+                form.add_error(None, str(exc))
+    else:
+        form = ReturnCreateForm()
+    return render(request, 'core/return_form.html', {'form': form})
+
+
+@login_required
+@permission_required('core.view_financial_reports', raise_exception=True)
+def ledger_reports_view(request):
+    """
+    Slice E (G4-06): Ledger-derived Financial Reports strictly gated on core.view_financial_reports.
+    - P&L derived strictly from FinanceEntry(entry_type='REVENUE') vs FinanceEntry(entry_type='EXPENSE'),
+      excluding entry_type='RECEIPT'.
+    - Date-bounded (defaults to last 90 days when no dates are supplied) and paginated at 50 rows/page.
+    """
+    from datetime import datetime, timedelta
+    from django.core.paginator import Paginator
+    from django.db.models import Sum
+    from .reports import get_cogm_report, get_ar_ap_aging_report
+
+    today = timezone.now().date()
+    default_start = today - timedelta(days=90)
+
+    start_str = (request.GET.get('start_date') or '').strip()
+    end_str = (request.GET.get('end_date') or '').strip()
+
+    try:
+        start_date = datetime.strptime(start_str, '%Y-%m-%d').date() if start_str else default_start
+    except ValueError:
+        start_date = default_start
+    try:
+        end_date = datetime.strptime(end_str, '%Y-%m-%d').date() if end_str else today
+    except ValueError:
+        end_date = today
+
+    fin_qs = FinanceEntry.objects.filter(entry_date__gte=start_date, entry_date__lte=end_date).order_by('-entry_date', '-finance_entry_id')
+
+    ledger_revenue = fin_qs.filter(entry_type='REVENUE').aggregate(t=Sum('amount'))['t'] or Decimal('0.00')
+    ledger_expenses = fin_qs.filter(entry_type='EXPENSE').aggregate(t=Sum('amount'))['t'] or Decimal('0.00')
+    receipts_memo = fin_qs.filter(entry_type='RECEIPT').aggregate(t=Sum('amount'))['t'] or Decimal('0.00')
+
+    disp_qs = DispatchRecord.objects.filter(
+        status='DELIVERED',
+        dispatch_date__gte=start_date,
+        dispatch_date__lte=end_date,
+    ).select_related('product')
+    cogs = Decimal('0.00')
+    for disp in disp_qs:
+        loc = disp.source_location or 'Main Warehouse'
+        inv = Inventory.objects.filter(product=disp.product, location=loc).first()
+        unit_cost = inv.unit_cost if (inv and inv.unit_cost) else Decimal('0.0000')
+        cogs += (disp.quantity_dispatched or Decimal('0.0000')) * unit_cost
+    cogs = cogs.quantize(Decimal('0.01'))
+
+    gross_profit = (ledger_revenue - cogs).quantize(Decimal('0.01'))
+    net_income = (gross_profit - ledger_expenses).quantize(Decimal('0.01'))
+
+    cogm = get_cogm_report(start_date, end_date)
+    aging_raw = get_ar_ap_aging_report()
+    # Strictly exclude unposted DRAFT/CANCELLED invoices in ledger-derived AR aging
+    posted_ar_invoices = SalesInvoice.objects.filter(status__in=['POSTED', 'PARTIALLY_PAID']).select_related('customer')
+    ar_aging = {
+        'current_30': Decimal('0.00'),
+        'days_31_60': Decimal('0.00'),
+        'days_61_90': Decimal('0.00'),
+        'days_90_plus': Decimal('0.00'),
+        'total_ar': Decimal('0.00'),
+    }
+    for inv in posted_ar_invoices:
+        bal = inv.remaining_balance
+        if bal <= Decimal('0.00'):
+            continue
+        ar_aging['total_ar'] += bal
+        days_overdue = (today - inv.invoice_date).days if inv.invoice_date else 0
+        if days_overdue <= 30:
+            ar_aging['current_30'] += bal
+        elif days_overdue <= 60:
+            ar_aging['days_31_60'] += bal
+        elif days_overdue <= 90:
+            ar_aging['days_61_90'] += bal
+        else:
+            ar_aging['days_90_plus'] += bal
+
+    paginator = Paginator(fin_qs, 50)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'core/ledger_reports.html', {
+        'start_date': start_date.strftime('%Y-%m-%d'),
+        'end_date': end_date.strftime('%Y-%m-%d'),
+        'ledger_pnl': {
+            'revenue': ledger_revenue,
+            'cogs': cogs,
+            'gross_profit': gross_profit,
+            'expenses': ledger_expenses,
+            'net_income': net_income,
+            'receipts_memo': receipts_memo,
+        },
+        'cogm': cogm,
+        'ar_aging': ar_aging,
+        'ap_aging': aging_raw['ap_aging'],
+        'page_obj': page_obj,
+    })
+
+
 
 
 

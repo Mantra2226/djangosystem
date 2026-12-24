@@ -6,9 +6,17 @@ from .models import (
     assert_no_cycle,
     BillOfMaterial,
     BOMItem,
+    CreditNote,
+    Customer,
+    DispatchRecord,
     ProcurementOrder,
     Product,
     PurchaseOrder,
+    Return,
+    SalesInvoice,
+    SalesInvoicePayments,
+    SalesOrder,
+    SalesOrderItem,
     StockAdjustment,
     WorkOrder,
 )
@@ -213,4 +221,77 @@ class ShopFloorCompleteForm(forms.Form):
     actual_quantity_produced = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'))
     scrap_quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.0000'), initial=Decimal('0.0000'), required=False)
     scrap_reason = forms.CharField(max_length=255, required=False)
+
+
+# =============================================================================
+# GATE 4 SLICE D FORMS (Sales, Dispatch, Invoicing, Payments, Credit Notes, Returns)
+# =============================================================================
+
+class SalesOrderCreateForm(forms.ModelForm):
+    """Slice D: Customer Sales Order header form."""
+
+    class Meta:
+        model = SalesOrder
+        fields = ['customer', 'invoicing_policy']
+
+
+SalesOrderItemFormSet = inlineformset_factory(
+    SalesOrder,
+    SalesOrderItem,
+    fields=['product', 'quantity_ordered', 'unit_price'],
+    extra=2,
+    can_delete=True,
+)
+
+
+class DispatchCreateForm(forms.ModelForm):
+    """Slice D: Outbound shipment dispatch form requiring source_location."""
+
+    class Meta:
+        model = DispatchRecord
+        fields = ['sales_order_item', 'quantity_dispatched', 'source_location', 'status']
+
+    def clean(self):
+        cleaned = super().clean()
+        soi = cleaned.get('sales_order_item')
+        if soi is not None:
+            self.instance.product = soi.product
+            if soi.sales_order_id:
+                self.instance.customer = soi.sales_order.customer
+        return cleaned
+
+
+class InvoiceDraftUpdateForm(forms.ModelForm):
+    """Slice D: Edit due_date / subtotal / tax_amount only while invoice is in DRAFT."""
+
+    class Meta:
+        model = SalesInvoice
+        fields = ['due_date', 'subtotal', 'tax_amount']
+
+
+class InvoicePaymentForm(forms.ModelForm):
+    """Slice D: Record customer payment (posts RECEIPT/ACCOUNTS_RECEIVABLE, never REVENUE)."""
+
+    class Meta:
+        model = SalesInvoicePayments
+        fields = ['amount', 'payment_method', 'reference_number']
+
+
+class CreditNoteIssueForm(forms.Form):
+    """Slice D: Issue a posted Credit Note against a posted Sales Invoice."""
+
+    product = forms.ModelChoiceField(queryset=Product.objects.filter(product_type__in=['FINISHED', 'INTERMEDIATE']).order_by('name'))
+    quantity = forms.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal('0.01'))
+    unit_price = forms.DecimalField(max_digits=16, decimal_places=2, min_value=Decimal('0.00'))
+    tax_rate = forms.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal('0.00'), initial=Decimal('0.00'), required=False)
+    reason = forms.CharField(max_length=255)
+
+
+class ReturnCreateForm(forms.ModelForm):
+    """Slice D: Customer RMA return form enforcing cumulative dispatch ceiling (FIN-08)."""
+
+    class Meta:
+        model = Return
+        fields = ['dispatch', 'customer', 'quantity_returned', 'return_warehouse_location', 'reason_for_return', 'quality_control_status']
+
 
