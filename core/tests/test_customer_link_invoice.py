@@ -53,7 +53,7 @@ class CustomerLinkInvoiceTests(TestCase):
         invoice = SalesInvoice.objects.create(
             customer=None,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=invoice,
@@ -62,6 +62,7 @@ class CustomerLinkInvoiceTests(TestCase):
             unit_price=Decimal("5000.00")
         )
         invoice.recalculate_totals(save=True)
+        invoice.transition('POSTED')
         self.assertIsNone(invoice.customer)
 
         url = reverse('admin:customer-link-invoice', args=[self.customer_a.pk])
@@ -77,7 +78,7 @@ class CustomerLinkInvoiceTests(TestCase):
         invoice = SalesInvoice.objects.create(
             customer=None,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=invoice,
@@ -86,6 +87,7 @@ class CustomerLinkInvoiceTests(TestCase):
             unit_price=Decimal("5000.00")
         )
         invoice.recalculate_totals(save=True)
+        invoice.transition('POSTED')
 
         url = reverse('admin:customer-link-invoice', args=[self.customer_a.pk])
         response = self.client.post(url, {'link_invoice_number': str(invoice.pk)}, follow=True)
@@ -99,7 +101,7 @@ class CustomerLinkInvoiceTests(TestCase):
         invoice = SalesInvoice.objects.create(
             customer=self.customer_b,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=invoice,
@@ -108,6 +110,7 @@ class CustomerLinkInvoiceTests(TestCase):
             unit_price=Decimal("5000.00")
         )
         invoice.recalculate_totals(save=True)
+        invoice.transition('POSTED')
 
         self.assertEqual(invoice.customer, self.customer_b)
 
@@ -135,7 +138,7 @@ class CustomerLinkInvoiceTests(TestCase):
         invoice = SalesInvoice.objects.create(
             customer=None,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=invoice,
@@ -144,6 +147,7 @@ class CustomerLinkInvoiceTests(TestCase):
             unit_price=Decimal("5000.00")
         )
         invoice.recalculate_totals(save=True)
+        invoice.transition('POSTED')
 
         # Link invoice
         url = reverse('admin:customer-link-invoice', args=[self.customer_a.pk])

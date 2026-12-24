@@ -273,6 +273,9 @@ class SalesBillingModelTests(TestCase):
         self.assertEqual(inv.total_paid, Decimal("0.00"))
         self.assertEqual(inv.remaining_balance, Decimal("1000.00"))
 
+        inv.transition('POSTED')
+        self.assertEqual(inv.status, 'POSTED')
+
         # Partial Payment
         p1 = SalesInvoicePayments.objects.create(
             invoice=inv,

@@ -236,7 +236,7 @@ class ProductionReconciliationEngine:
                     # INVARIANT 7: SCRAP-ADJUSTED AVCO UNIT COST & DOWNSTREAM CASCADE
                     # =========================================================================
                     # Factor in scrap variance: Total material consumed value / effective good yield
-                    batch_unit_cost = (total_material_cost / finished_qty).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if finished_qty > Decimal('0.00') else Decimal('0.00')
+                    batch_unit_cost = (total_material_cost / finished_qty).quantize(stock.COST_QUANT, rounding=ROUND_HALF_UP) if finished_qty > Decimal('0.00') else Decimal('0.0000')
 
                     finished_inv = stock.receive(
                         finished_prod,
@@ -301,14 +301,14 @@ class ProductionReconciliationEngine:
                         f"Released {total_residuals_released:,.2f} unused allocated unit(s) across {len(summary['released_allocations'])} component(s)."
                     )
                     inventory_shift = {
-                        'initial': float(old_qty),
-                        'final': float(finished_inv.quantity_available),
-                        'net_shift': float(finished_qty),
+                        'initial': str(old_qty),
+                        'final': str(finished_inv.quantity_available),
+                        'net_shift': str(finished_qty),
                     }
                     avco_shift = {
-                        'old': float(current_cost),
-                        'new': float(finished_inv.unit_cost),
-                        'batch_unit_cost': float(batch_unit_cost),
+                        'old': str(current_cost),
+                        'new': str(finished_inv.unit_cost),
+                        'batch_unit_cost': str(batch_unit_cost),
                     }
                     output_prod_info = {
                         'id': finished_prod.pk,
@@ -320,8 +320,8 @@ class ProductionReconciliationEngine:
                         f"Phase 3 Reconciliation Complete: Processed Work Order #{locked_wo.pk} ({locked_wo.work_order_code}) with 0 finished output. "
                         f"Released {total_residuals_released:,.2f} unused allocated unit(s) across {len(summary['released_allocations'])} component(s)."
                     )
-                    inventory_shift = {'initial': 0.0, 'final': 0.0, 'net_shift': 0.0}
-                    avco_shift = {'old': 0.0, 'new': 0.0, 'batch_unit_cost': 0.0}
+                    inventory_shift = {'initial': '0.00', 'final': '0.00', 'net_shift': '0.00'}
+                    avco_shift = {'old': '0.0000', 'new': '0.0000', 'batch_unit_cost': '0.0000'}
                     output_prod_info = None
                     st_output_id = None
 
@@ -330,7 +330,7 @@ class ProductionReconciliationEngine:
                     'work_order_id': locked_wo.pk,
                     'work_order_code': locked_wo.work_order_code,
                     'output_product': output_prod_info,
-                    'output_quantity': float(finished_qty),
+                    'output_quantity': str(finished_qty),
                     'transaction_id': st_output_id,
                     'inventory_shift': inventory_shift,
                     'avco_shift': avco_shift,
@@ -338,13 +338,13 @@ class ProductionReconciliationEngine:
                         {
                             'component_id': r['component_id'],
                             'component_name': r['component_name'],
-                            'released_qty': float(r['released_qty']),
+                            'released_qty': str(r['released_qty']),
                         }
                         for r in summary['released_allocations']
                     ],
-                    'total_residuals_released': float(total_residuals_released),
+                    'total_residuals_released': str(total_residuals_released),
                     'consumed_components_count': len(summary['consumed_components']),
-                    'total_material_cost': float(total_material_cost),
+                    'total_material_cost': str(total_material_cost),
                 }
 
                 linked_po = ProductionOrder.objects.filter(work_order=locked_wo).first()

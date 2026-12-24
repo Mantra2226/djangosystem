@@ -176,16 +176,16 @@ def evaluate_mrp_shortages(production_order):
         details={
             'production_order_id': production_order.pk,
             'production_order_code': production_order.production_order_code,
-            'target_quantity': float(target_qty),
+            'target_quantity': str(target_qty),
             'scanned_components_count': len(shortage_report),
             'shortage_lines_count': shortage_count,
             'lines': [
                 {
                     'component_id': s['component'].pk,
                     'component_name': s['component'].name,
-                    'required_qty': float(s['required_qty']),
-                    'available_qty': float(s['available_qty']),
-                    'shortfall_qty': float(s['shortfall_qty']),
+                    'required_qty': str(s['required_qty']),
+                    'available_qty': str(s['available_qty']),
+                    'shortfall_qty': str(s['shortfall_qty']),
                     'resolution_status': s['resolution_status'],
                 }
                 for s in shortage_report
@@ -267,7 +267,7 @@ def resolve_raw_autodraft_po(production_order, component_id, shortfall_qty):
                 details={
                     'component_id': component.pk,
                     'component_name': component.name,
-                    'shortfall_quantity': float(shortfall),
+                    'shortfall_quantity': str(shortfall),
                     'purchase_order_id': po.pk,
                     'po_number': po.po_number,
                     'supplier_id': component.supplier.pk,
@@ -433,8 +433,8 @@ def resolve_batch_downscale(production_order, bottleneck_component_id):
             details={
                 'bottleneck_component_id': component.pk,
                 'bottleneck_component_name': component.name,
-                'available_stock': float(avail),
-                'new_target_quantity': float(max_producible),
+                'available_stock': str(avail),
+                'new_target_quantity': str(max_producible),
             },
             production_order=production_order,
             work_order=production_order.work_order

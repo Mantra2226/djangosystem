@@ -2173,6 +2173,7 @@ class FinanceEntryAdmin(ModelAdmin):
         color_map = {
             'REVENUE': '#10b981',   # Emerald Green
             'EXPENSE': '#ef4444',   # Crimson Red
+            'RECEIPT': '#0284c7',   # Sky Blue
             'CAPITAL': '#8b5cf6',   # Purple
             'TRANSFER': '#2563eb',  # Royal Blue
             'ADJUSTMENT': '#f59e0b',# Amber

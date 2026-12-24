@@ -5,7 +5,7 @@ Provides corporate-styled OpenPyXL workbook generation for single-sheet
 admin changelist querysets and multi-sheet executive dashboard analytics.
 """
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from datetime import date, datetime
 import io
 
@@ -96,18 +96,29 @@ def format_cell_value(cell, value, format_type):
 
     if fmt == 'currency':
         try:
-            val = float(value) if isinstance(value, (Decimal, int, float)) else float(str(value).replace('$', '').replace(CURRENCY_SYMBOL, '').replace(',', '').strip())
+            if isinstance(value, Decimal):
+                val = value
+            elif isinstance(value, int):
+                val = Decimal(value)
+            else:
+                cleaned = str(value).replace('$', '').replace(CURRENCY_SYMBOL, '').replace(',', '').strip()
+                val = Decimal(cleaned)
             cell.value = val
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, InvalidOperation):
             cell.value = str(value)
         cell.number_format = NUMBER_FORMAT_CURRENCY
         cell.alignment = ALIGN_RIGHT
 
     elif fmt in ('decimal', 'quantity', 'float'):
         try:
-            val = float(value) if isinstance(value, (Decimal, int, float)) else float(str(value).replace(',', ''))
+            if isinstance(value, Decimal):
+                val = value
+            elif isinstance(value, int):
+                val = Decimal(value)
+            else:
+                val = Decimal(str(value).replace(',', '').strip())
             cell.value = val
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, InvalidOperation):
             cell.value = str(value)
         cell.number_format = NUMBER_FORMAT_DECIMAL
         cell.alignment = ALIGN_RIGHT
@@ -304,7 +315,7 @@ def serialize_sheets_for_preview(sheets_config):
                 if val is None:
                     formatted_row.append('')
                 elif isinstance(val, Decimal):
-                    formatted_row.append(float(val))
+                    formatted_row.append(str(val))
                 elif isinstance(val, (datetime, date)):
                     formatted_row.append(val.strftime('%Y-%m-%d'))
                 else:

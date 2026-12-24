@@ -17,6 +17,12 @@ from .models import (
 )
 
 
+def _dec_str(val, places='0.01', allow_none=False):
+    if val is None:
+        return None if allow_none else str(Decimal('0').quantize(Decimal(places), rounding=ROUND_HALF_UP))
+    return str(Decimal(str(val)).quantize(Decimal(places), rounding=ROUND_HALF_UP))
+
+
 class BaseSerializer:
     """
     Base Serializer class providing generic collection serialization 
@@ -46,9 +52,9 @@ class ProductSerializer(BaseSerializer):
             "product_type": obj.product_type,
             "category": obj.category,
             "unit_of_measurement": obj.unit_of_measurement,
-            "selling_price": float(obj.selling_price) if obj.selling_price is not None else None,
-            "quantity_available": float(stock_item.quantity_available) if stock_item else 0.0,
-            "unit_cost": float(stock_item.unit_cost) if stock_item else 0.0,
+            "selling_price": _dec_str(obj.selling_price, places='0.01', allow_none=True),
+            "quantity_available": _dec_str(stock_item.quantity_available if stock_item else Decimal('0.00')),
+            "unit_cost": _dec_str(stock_item.unit_cost if stock_item else Decimal('0.0000'), places='0.0001'),
             "supplier_id": obj.supplier_id,
             "supplier_code": obj.supplier.supplier_code if obj.supplier else None,
             "supplier_name": obj.supplier.name if obj.supplier else "N/A"
@@ -105,11 +111,11 @@ class InventorySerializer(BaseSerializer):
             "product_id": obj.product_id,
             "product_name": obj.product.name if obj.product else "",
             "sku": obj.product.sku if obj.product else "",
-            "unit_cost": float(obj.unit_cost or 0.0),
-            "quantity_available": float(obj.quantity_available or 0.0),
-            "quantity_allocated": float(obj.quantity_allocated or 0.0),
+            "unit_cost": _dec_str(obj.unit_cost, places='0.0001'),
+            "quantity_available": _dec_str(obj.quantity_available),
+            "quantity_allocated": _dec_str(obj.quantity_allocated, places='0.0001'),
             "location": obj.location,
-            "total_valuation": float(obj.total_valuation or 0.0),
+            "total_valuation": _dec_str(obj.total_valuation),
             "is_low_stock": obj.quantity_available <= Decimal('10.00'),
             "last_updated": obj.last_updated.isoformat() if obj.last_updated else None
         }
@@ -130,9 +136,9 @@ class WorkOrderSerializer(BaseSerializer):
             "bill_of_material_id": obj.bill_of_material_id,
             "parent_work_order_id": obj.parent_work_order_id,
             "status": obj.status,
-            "target_quantity": float(obj.target_quantity),
-            "quantity_produced": float(obj.quantity_produced) if obj.quantity_produced is not None else None,
-            "actual_quantity_produced": float(obj.actual_quantity_produced) if obj.actual_quantity_produced is not None else None,
+            "target_quantity": _dec_str(obj.target_quantity),
+            "quantity_produced": _dec_str(obj.quantity_produced, allow_none=True),
+            "actual_quantity_produced": _dec_str(obj.actual_quantity_produced, allow_none=True),
             "production_start_date": str(obj.production_start_date) if obj.production_start_date else None,
             "production_end_date": obj.production_end_date.isoformat() if obj.production_end_date else None,
             "assigned_crew": [emp.employee_name for emp in obj.employee.all()],
@@ -141,8 +147,8 @@ class WorkOrderSerializer(BaseSerializer):
                     "material_line_id": line.material_line_id,
                     "component_id": line.component_id,
                     "component_name": line.component.name if line.component else "",
-                    "quantity_expected": float(line.quantity_expected or 0.0),
-                    "quantity_actual": float(line.quantity_actual or 0.0)
+                    "quantity_expected": _dec_str(line.quantity_expected),
+                    "quantity_actual": _dec_str(line.quantity_actual)
                 } for line in obj.material_lines.all()
             ]
         }
@@ -160,8 +166,8 @@ class ProductionOrderSerializer(BaseSerializer):
             "product_name": obj.product.name if obj.product else "",
             "work_order_id": obj.work_order_id,
             "work_order_code": obj.work_order.work_order_code if (obj.work_order_id and getattr(obj, 'work_order', None)) else "",
-            "quantity": float(obj.quantity or 0.0),
-            "unit_cost": float(obj.unit_cost or 0.0),
+            "quantity": _dec_str(obj.quantity),
+            "unit_cost": _dec_str(obj.unit_cost, places='0.0001'),
             "status": obj.status,
             "created_at": obj.created_at.isoformat() if obj.created_at else None,
             "completed_at": obj.completed_at.isoformat() if obj.completed_at else None
@@ -179,9 +185,9 @@ class ProcurementOrderSerializer(BaseSerializer):
             "po_number": obj.purchase_order.po_number if obj.purchase_order else "Direct",
             "product_id": obj.product_id,
             "product_name": obj.product.name if obj.product else "",
-            "quantity": float(obj.quantity or 0.0),
-            "price_per_unit": float(obj.price_per_unit or 0.0),
-            "total_cost": float(obj.total_cost or 0.0),
+            "quantity": _dec_str(obj.quantity),
+            "price_per_unit": _dec_str(obj.price_per_unit),
+            "total_cost": _dec_str(obj.total_cost),
             "order_date": str(obj.order_date) if obj.order_date else None,
             "delivery_date": obj.delivery_date.isoformat() if obj.delivery_date else None,
             "status": obj.status,
@@ -204,15 +210,15 @@ class LegacySalesOrderSerializer(BaseSerializer):
             "invoicing_policy": obj.invoicing_policy,
             "status": obj.status,
             "created_at": obj.created_at.isoformat() if obj.created_at else None,
-            "order_total": float(order_total),
+            "order_total": _dec_str(order_total),
             "items": [
                 {
                     "item_id": item.pk,
                     "product_id": item.product_id,
                     "product_name": item.product.name if item.product else "",
-                    "quantity_ordered": float(item.quantity_ordered or 0.0),
-                    "unit_price": float(item.unit_price or 0.0),
-                    "total_price": float(item.total_price or 0.0)
+                    "quantity_ordered": _dec_str(item.quantity_ordered),
+                    "unit_price": _dec_str(item.unit_price),
+                    "total_price": _dec_str(item.total_price)
                 } for item in items
             ]
         }
@@ -228,7 +234,7 @@ class DispatchRecordSerializer(BaseSerializer):
             "dispatch_code": obj.dispatch_code,
             "customer_name": obj.customer.customer_name if obj.customer else "",
             "product_name": obj.product.name if obj.product else "",
-            "quantity_dispatched": float(obj.quantity_dispatched or 0.0),
+            "quantity_dispatched": _dec_str(obj.quantity_dispatched),
             "dispatch_date": str(obj.dispatch_date) if obj.dispatch_date else None,
             "status": obj.status,
             "delivery_date": str(obj.delivery_date) if obj.delivery_date else None,
@@ -249,13 +255,13 @@ class MaterialVarianceRecordSerializer(BaseSerializer):
             "work_order_code": obj.work_order.work_order_code if obj.work_order else "",
             "product_id": obj.product_id,
             "product_name": obj.product.name if obj.product else "",
-            "quantity_expected": float(obj.quantity_expected or 0.0),
-            "quantity_actual": float(obj.quantity_actual or 0.0),
-            "quantity_variance": float(obj.quantity_variance or 0.0),
-            "unit_cost": float(obj.unit_cost or 0.0),
-            "financial_impact": float(obj.financial_impact or 0.0),
-            "variance_percentage": float(obj.variance_percentage or 0.0),
-            "efficiency_rate": float(obj.efficiency_rate or 0.0),
+            "quantity_expected": _dec_str(obj.quantity_expected),
+            "quantity_actual": _dec_str(obj.quantity_actual),
+            "quantity_variance": _dec_str(obj.quantity_variance),
+            "unit_cost": _dec_str(obj.unit_cost, places='0.0001'),
+            "financial_impact": _dec_str(obj.financial_impact),
+            "variance_percentage": _dec_str(obj.variance_percentage),
+            "efficiency_rate": _dec_str(obj.efficiency_rate),
             "variance_classification": obj.variance_classification,
             "recorded_at": obj.recorded_at.isoformat() if obj.recorded_at else None,
             "notes": obj.notes or ""
@@ -275,7 +281,7 @@ class StockTransactionSerializer(BaseSerializer):
             "work_order_id": obj.work_order_id,
             "work_order_code": obj.work_order_code,
             "dispatch_record_id": obj.dispatch_record_id,
-            "quantity": float(obj.quantity or 0.0),
+            "quantity": _dec_str(obj.quantity),
             "transaction_type": obj.transaction_type,
             "transaction_type_display": obj.get_transaction_type_display(),
             "notes": obj.notes or "",
@@ -296,8 +302,8 @@ class MaterialLogSerializer(serializers.Serializer):
     """
     component_id = serializers.IntegerField(required=True)
     quantity_actual = serializers.DecimalField(
-        max_digits=12,
-        decimal_places=2,
+        max_digits=14,
+        decimal_places=4,
         required=True,
         min_value=Decimal('0.00')
     )
@@ -310,15 +316,15 @@ class WorkOrderCompletionSerializer(serializers.Serializer):
     actual_quantity_produced = serializers.DecimalField(
         required=True,
         min_value=Decimal('0.00'),
-        max_digits=12,
-        decimal_places=2
+        max_digits=14,
+        decimal_places=4
     )
     scrap_quantity = serializers.DecimalField(
         required=False,
         default=Decimal('0.00'),
         min_value=Decimal('0.00'),
-        max_digits=12,
-        decimal_places=2
+        max_digits=14,
+        decimal_places=4
     )
     scrap_reason = serializers.CharField(
         required=False,
@@ -334,8 +340,8 @@ class MaterialLineDRFSerializer(serializers.ModelSerializer):
     """
     component = serializers.StringRelatedField(read_only=True)
     component_id = serializers.IntegerField(read_only=True)
-    quantity_allocated = serializers.DecimalField(max_digits=12, decimal_places=4, read_only=True)
-    quantity_deducted = serializers.DecimalField(source='deducted_quantity', max_digits=10, decimal_places=2, read_only=True)
+    quantity_allocated = serializers.DecimalField(max_digits=14, decimal_places=4, read_only=True)
+    quantity_deducted = serializers.DecimalField(source='deducted_quantity', max_digits=14, decimal_places=2, read_only=True)
 
     class Meta:
         model = WorkOrderMaterialLine
@@ -351,9 +357,9 @@ class WorkOrderDetailDRFSerializer(serializers.ModelSerializer):
     """
     id = serializers.IntegerField(source='pk', read_only=True)
     product = serializers.StringRelatedField(read_only=True)
-    target_quantity = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
-    actual_quantity_produced = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    scrap_quantity = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    target_quantity = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    actual_quantity_produced = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    scrap_quantity = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     scrap_reason = serializers.CharField(read_only=True)
     production_end_date = serializers.DateTimeField(read_only=True)
     yield_percentage = serializers.SerializerMethodField()
@@ -389,12 +395,12 @@ class SalesOrderItemSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(source='pk', read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
     unit_price = serializers.DecimalField(
-        max_digits=12,
+        max_digits=16,
         decimal_places=2,
         required=False,
         min_value=Decimal('0.00')
     )
-    total_price = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    total_price = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
 
     class Meta:
         model = SalesOrderItem
@@ -410,9 +416,9 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
     """
     id = serializers.IntegerField(source='pk', read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
-    tax_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    total_price = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    tax_amount = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    subtotal = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    total_price = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
 
     class Meta:
         model = SalesInvoiceLine
@@ -428,9 +434,9 @@ class CreditNoteLineSerializer(serializers.ModelSerializer):
     """
     id = serializers.IntegerField(source='pk', read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
-    tax_amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    total_price = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    tax_amount = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    subtotal = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
+    total_price = serializers.DecimalField(max_digits=16, decimal_places=2, read_only=True)
 
     class Meta:
         model = CreditNoteLine
@@ -447,7 +453,7 @@ class SalesInvoicePaymentPayloadSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         required=True,
         min_value=Decimal('0.01'),
-        max_digits=12,
+        max_digits=16,
         decimal_places=2
     )
     payment_method = serializers.ChoiceField(
@@ -604,7 +610,7 @@ class BulkPaymentAllocationPayloadSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         required=True,
         min_value=Decimal('0.01'),
-        max_digits=12,
+        max_digits=16,
         decimal_places=2
     )
     payment_method = serializers.ChoiceField(
@@ -630,11 +636,11 @@ class InvoiceAllocationItemSerializer(serializers.Serializer):
     invoice_id = serializers.IntegerField()
     invoice_number = serializers.CharField()
     invoice_date = serializers.DateField()
-    total_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    already_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
-    balance_before = serializers.DecimalField(max_digits=12, decimal_places=2)
-    allocated_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    balance_after = serializers.DecimalField(max_digits=12, decimal_places=2)
+    total_amount = serializers.DecimalField(max_digits=16, decimal_places=2)
+    already_paid = serializers.DecimalField(max_digits=16, decimal_places=2)
+    balance_before = serializers.DecimalField(max_digits=16, decimal_places=2)
+    allocated_amount = serializers.DecimalField(max_digits=16, decimal_places=2)
+    balance_after = serializers.DecimalField(max_digits=16, decimal_places=2)
     projected_status = serializers.CharField()
 
 
@@ -644,9 +650,9 @@ class BulkPaymentAllocationResponseSerializer(serializers.Serializer):
     """
     customer_id = serializers.IntegerField()
     customer_name = serializers.CharField()
-    total_received = serializers.DecimalField(max_digits=12, decimal_places=2)
-    total_allocated = serializers.DecimalField(max_digits=12, decimal_places=2)
-    unallocated_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    total_received = serializers.DecimalField(max_digits=16, decimal_places=2)
+    total_allocated = serializers.DecimalField(max_digits=16, decimal_places=2)
+    unallocated_amount = serializers.DecimalField(max_digits=16, decimal_places=2)
     allocations = InvoiceAllocationItemSerializer(many=True)
 
 

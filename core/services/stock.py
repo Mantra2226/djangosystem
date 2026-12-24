@@ -21,8 +21,8 @@ from django.db.models import F, Sum
 DEFAULT_LOCATION = 'Main Warehouse'
 QTY_QUANT = Decimal('0.01')
 ALLOC_QUANT = Decimal('0.0001')
-# Matches current Inventory.unit_cost (decimal_places=2); widened in Gate 2 Step 2.4.4.
-COST_QUANT = Decimal('0.01')
+# Matches Inventory.unit_cost (decimal_places=4) widened in Gate 2 Step 2.4.
+COST_QUANT = Decimal('0.0001')
 
 _resume_guard = threading.local()
 
@@ -88,8 +88,8 @@ def _ensure_rows_exist(product_ids, location):
                 Inventory(
                     product_id=pid,
                     location=loc,
-                    unit_cost=Decimal('0.00'),
-                    quantity_available=Decimal('0.00'),
+                    unit_cost=Decimal('0.0000'),
+                    quantity_available=Decimal('0.0000'),
                     quantity_allocated=Decimal('0.0000'),
                 )
                 for pid in missing_ids

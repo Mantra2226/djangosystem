@@ -46,7 +46,7 @@ class CustomerDepositAdminTests(TestCase):
         self.inv1 = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date() - timezone.timedelta(days=20),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=self.inv1,
@@ -55,12 +55,13 @@ class CustomerDepositAdminTests(TestCase):
             unit_price=Decimal("1000.00")
         )
         self.inv1.recalculate_totals(save=True)
+        self.inv1.transition('POSTED')
 
         # Invoice #2: 30 units @ 1000 = 30,000
         self.inv2 = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date() - timezone.timedelta(days=10),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=self.inv2,
@@ -69,6 +70,7 @@ class CustomerDepositAdminTests(TestCase):
             unit_price=Decimal("1000.00")
         )
         self.inv2.recalculate_totals(save=True)
+        self.inv2.transition('POSTED')
 
     def test_customer_admin_changelist_view_renders_receivables(self):
         """Verify Customer changelist view /admin/core/customer/ renders receivables and open invoice counts."""
@@ -152,10 +154,17 @@ class CustomerDepositAdminTests(TestCase):
         self.assertEqual(SalesInvoicePayments.objects.filter(invoice=self.inv1).count(), 1)
         self.assertEqual(SalesInvoicePayments.objects.filter(invoice=self.inv2).count(), 1)
 
-        # Verify General Ledger Finance Entries
-        gl_entries = FinanceEntry.objects.filter(category='SALES', entry_type='REVENUE')
-        self.assertTrue(gl_entries.filter(amount=Decimal('20000.00')).exists())
-        self.assertTrue(gl_entries.filter(amount=Decimal('30000.00')).exists())
+        # Verify General Ledger Finance Entries (RECEIPT / ACCOUNTS_RECEIVABLE for payments, CUSTOMER_CREDIT_LIABILITY for surplus)
+        receipt_entries = FinanceEntry.objects.filter(category='ACCOUNTS_RECEIVABLE', entry_type='RECEIPT')
+        self.assertTrue(receipt_entries.filter(amount=Decimal('20000.00')).exists())
+        self.assertTrue(receipt_entries.filter(amount=Decimal('30000.00')).exists())
+        self.assertTrue(
+            FinanceEntry.objects.filter(
+                entry_type='RECEIPT',
+                category='CUSTOMER_CREDIT_LIABILITY',
+                amount=Decimal('10000.00'),
+            ).exists()
+        )
 
         # Follow redirect and verify success banner with surplus notification
         follow_resp = self.client.get(response.url)

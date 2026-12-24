@@ -55,7 +55,7 @@ class Product(models.Model):
     name = models.CharField(max_length=255)
     category = models.CharField(max_length=255)
     unit_of_measurement = models.CharField(max_length=255)
-    selling_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, help_text="Required for Finished Goods. Allowed for Sub-assemblies/Intermediates. Leave blank for raw materials.")
+    selling_price = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True, help_text="Required for Finished Goods. Allowed for Sub-assemblies/Intermediates. Leave blank for raw materials.")
     # Added field-level validation rules
     def clean(self):       
         super().clean()
@@ -233,10 +233,18 @@ class PurchaseOrderItem(models.Model):
     item_id = models.AutoField(primary_key=True)
     purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, related_name='items')
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='po_items', limit_choices_to={'product_type': 'RAW'}, help_text="Only raw materials can be ordered via purchase orders.") 
-    quantity_ordered = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    quantity_ordered = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.01'))])
     # Track physical units received when delivery arrives
-    quantity_received = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
-    price_per_unit = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Negotiated cost per unit for this order.")
+    quantity_received = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))])
+    price_per_unit = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Negotiated cost per unit for this order.")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity_ordered__gt=Decimal('0.0000')),
+                name='poitem_qty_positive',
+            ),
+        ]
 
     @property
     def total_price(self):
@@ -244,18 +252,19 @@ class PurchaseOrderItem(models.Model):
 
     def clean(self):
         # Validation Rule: You cannot buy a product from Supplier A if it's assigned to Supplier B
-        if self.product.supplier and self.product.supplier != self.purchase_order.supplier:
+        if self.product_id and self.purchase_order_id and self.product.supplier and self.product.supplier != self.purchase_order.supplier:
             raise ValidationError({
                 'product': f"This product is strictly supplied by '{self.product.supplier.name}'. "
                            f"You cannot order it under a PO to '{self.purchase_order.supplier.name}'."
             })
             
-        if self.quantity_received > self.quantity_ordered:
+        if self.quantity_received is not None and self.quantity_ordered is not None and self.quantity_received > self.quantity_ordered:
             raise ValidationError({
                 'quantity_received': "Quantity received cannot exceed quantity ordered."
             })
 
     def save(self, *args, **kwargs):
+        self.full_clean()
         super().save(*args, **kwargs)
         if self.purchase_order_id:
             self.purchase_order.update_delivery_status(save=True)
@@ -279,9 +288,9 @@ class ProcurementOrder(models.Model):
     procurement_order_id = models.AutoField(primary_key=True)
     purchase_order = models.ForeignKey('PurchaseOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='procurements', help_text="The source Purchase Order this delivery belongs to.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='procurement_order', limit_choices_to={'product_type': 'RAW'}, help_text="Only raw materials can be selected for procurement.")
-    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Quantity ordered must be a positive amount greater than zero.")
-    price_per_unit = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Price per unit must be a positive amount greater than zero.")
-    total_cost = models.DecimalField(max_digits=10, decimal_places=2, editable=False, blank=True, default=Decimal('0.00'), help_text="Total cost is automatically calculated based on quantity ordered and price per unit.")
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="Quantity ordered must be a positive amount greater than zero.")
+    price_per_unit = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Price per unit must be a positive amount greater than zero.")
+    total_cost = models.DecimalField(max_digits=16, decimal_places=2, editable=False, blank=True, default=Decimal('0.00'), help_text="Total cost is automatically calculated based on quantity ordered and price per unit.")
     order_date = models.DateField(default=timezone.now, db_index=True)
     delivery_date = models.DateTimeField(null=True, blank=True, editable=False, help_text="Automatically captures when status changes to Delivered.")
     status = models.CharField(max_length=255, choices=Status.choices, default=Status.PENDING, db_index=True)   
@@ -405,9 +414,9 @@ class ProcurementOrder(models.Model):
 class Inventory(models.Model):
     Inventory_id = models.AutoField(primary_key=True) 
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='stock')   
-    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Moving weighted average cost calculated from delivered procurements.")
-    quantity_available = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), db_index=True, validators=[MinValueValidator(Decimal('0.00'))], help_text="Unreserved stock physically available for new production orders. Cannot drop below zero.")
-    quantity_allocated = models.DecimalField(max_digits=12, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Stock reserved for active Work Orders currently IN_PROGRESS.")
+    unit_cost = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="Moving weighted average cost calculated from delivered procurements.")
+    quantity_available = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), db_index=True, validators=[MinValueValidator(Decimal('0.0000'))], help_text="Unreserved stock physically available for new production orders. Cannot drop below zero.")
+    quantity_allocated = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="Stock reserved for active Work Orders currently IN_PROGRESS.")
     location = models.CharField(max_length=255, default='Main Warehouse') 
     last_updated = models.DateTimeField(auto_now=True)
 
@@ -453,7 +462,7 @@ class StockTransaction(models.Model):
     location = models.CharField(max_length=255, default='Main Warehouse', db_index=True)
     work_order = models.ForeignKey('WorkOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_transactions')
     dispatch_record = models.ForeignKey('DispatchRecord', on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_transactions')
-    quantity = models.DecimalField(max_digits=10, decimal_places=2, help_text="Use positive numbers for stock additions, negative numbers for deductions.")
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, help_text="Use positive numbers for stock additions, negative numbers for deductions.")
     transaction_type = models.CharField(max_length=30, choices=TRANSACTION_TYPE_CHOICES)
     reference = models.CharField(max_length=128, blank=True, default='', help_text="External or internal document reference.")
     # Generic references to link this transaction back to the system document that caused it
@@ -483,7 +492,7 @@ class Employee(models.Model):
     role = models.CharField(max_length=255)
     phone_number = models.CharField(max_length=15, default='0000000000')
     email = models.EmailField(default='unknown@example.com', blank=True)   
-    hourly_rate = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Hourly rate must be a positive amount greater than zero.")
+    hourly_rate = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Hourly rate must be a positive amount greater than zero.")
 
     def save(self, *args, **kwargs):
         with transaction.atomic():
@@ -575,9 +584,9 @@ class WorkOrder(models.Model):
     parent_work_order = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='child_packaging_orders', help_text="The Stage 1 Bulk Intermediate work order required prior to running packaging operations.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='work_order', limit_choices_to={'product_type__in': ['FINISHED', 'INTERMEDIATE']})
     employee = models.ManyToManyField('Employee', related_name='assigned_work_order', help_text="Employees assigned to this work order.")
-    quantity_produced = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(Decimal('0.00'))])
-    actual_quantity_produced = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(Decimal('0.00'))], help_text="Actual physical quantity produced in this Run (saved to inventory upon work order completion).")
-    scrap_quantity = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
+    quantity_produced = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True, validators=[MinValueValidator(Decimal('0.0000'))])
+    actual_quantity_produced = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True, validators=[MinValueValidator(Decimal('0.0000'))], help_text="Actual physical quantity produced in this Run (saved to inventory upon work order completion).")
+    scrap_quantity = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))])
     scrap_reason = models.CharField(max_length=255, blank=True, default='')
     production_start_date = models.DateField(null=True, blank=True, db_index=True)
     production_end_date = models.DateTimeField(null=True, blank=True, editable=False, help_text="Automatically captured when work order status turns to Completed.")
@@ -1634,7 +1643,7 @@ class BOMItem(models.Model):
     bom = models.ForeignKey('BillOfMaterial', on_delete=models.CASCADE, related_name='items') 
     component = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='used_in_boms', limit_choices_to={'product_type__in': ['RAW', 'INTERMEDIATE']}, help_text="A raw material, retail item or intermediate sub-assembly required for production.")
     # Quantity required to manufacture exactly ONE unit of the parent product
-    quantity_required = models.DecimalField(max_digits=10, decimal_places=4, validators=[MinValueValidator(Decimal('0.0001'))], help_text="The precise amount needed to create 1 unit of the parent product.")
+    quantity_required = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.0001'))], help_text="The precise amount needed to create 1 unit of the parent product.")
 
     def clean(self):
         super().clean()
@@ -1656,9 +1665,9 @@ class BOMItem(models.Model):
 class WorkOrderMaterialLine(models.Model):
     work_order = models.ForeignKey('WorkOrder', on_delete=models.CASCADE, related_name='material_lines')
     component = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='work_order_usages', limit_choices_to={'product_type__in': ['RAW', 'INTERMEDIATE']})
-    quantity_expected = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="Planned / expected component requirement for this line.")
-    quantity_actual = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))], help_text="The actual physical quantity consumed during this run.")   
-    deducted_quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), editable=False, help_text="Tracks quantity already deducted from inventory.")
+    quantity_expected = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="Planned / expected component requirement for this line.")
+    quantity_actual = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="The actual physical quantity consumed during this run.")   
+    deducted_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), editable=False, help_text="Tracks quantity already deducted from inventory.")
     
     @property
     def quantity_deducted(self):
@@ -1737,23 +1746,23 @@ class MaterialVarianceRecord(models.Model):
         help_text="Component product associated with this variance record."
     )
     quantity_expected = models.DecimalField(
-        max_digits=10, decimal_places=2, default=Decimal('0.00'),
+        max_digits=14, decimal_places=4, default=Decimal('0.0000'),
         help_text="Planned / allocated BOM quantity required for this production run."
     )
     quantity_actual = models.DecimalField(
-        max_digits=10, decimal_places=2, default=Decimal('0.00'),
+        max_digits=14, decimal_places=4, default=Decimal('0.0000'),
         help_text="Actual physical quantity consumed during production."
     )
     quantity_variance = models.DecimalField(
-        max_digits=10, decimal_places=2, default=Decimal('0.00'),
+        max_digits=14, decimal_places=4, default=Decimal('0.0000'),
         help_text="Quantity variance (quantity_actual - quantity_expected)."
     )
     unit_cost = models.DecimalField(
-        max_digits=10, decimal_places=2, default=Decimal('0.00'),
+        max_digits=14, decimal_places=4, default=Decimal('0.0000'),
         help_text="Unit cost of component at time of variance calculation."
     )
     financial_impact = models.DecimalField(
-        max_digits=10, decimal_places=2, default=Decimal('0.00'),
+        max_digits=16, decimal_places=2, default=Decimal('0.00'),
         help_text="Calculated financial impact (quantity_variance * unit_cost)."
     )
     variance_percentage = models.DecimalField(
@@ -1889,8 +1898,8 @@ class ProductionOrder(models.Model):
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='production_runs', limit_choices_to={'product_type__in': ['FINISHED', 'INTERMEDIATE']})
     work_order = models.ForeignKey('WorkOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='production_runs', help_text="Linked Work Order blueprint for this production run. Optional — link a Work Order to sync recipe and material allocations.")
     employee = models.ManyToManyField('Employee', blank=True, related_name='production_runs', help_text="Employees assigned to this production run.")
-    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.01'))], help_text="Quantity to be produced in this specific run.")
-    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, validators=[MinValueValidator(Decimal('0.00'))], help_text="Manufacturing cost per unit for this specific batch.")
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.01'))], help_text="Quantity to be produced in this specific run.")
+    unit_cost = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))], help_text="Manufacturing cost per unit for this specific batch.")
     status = models.CharField(max_length=30, choices=Status.choices, default=Status.IN_PROGRESS, db_index=True)
     notes = models.TextField(blank=True, null=True, help_text="Any issues or notes during this production run.")
 
@@ -2248,8 +2257,8 @@ class ProductionOrderItem(models.Model):
     item_id = models.AutoField(primary_key=True)
     production_order = models.ForeignKey('ProductionOrder', on_delete=models.CASCADE, related_name='items')
     raw_material = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='production_order_items', limit_choices_to={'product_type__in': ['RAW', 'INTERMEDIATE']})
-    planned_quantity = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
-    shortage_quantity = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), validators=[MinValueValidator(Decimal('0.00'))])
+    planned_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))])
+    shortage_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'), validators=[MinValueValidator(Decimal('0.0000'))])
     resolution_status = models.CharField(max_length=30, choices=ResolutionStatus.choices, default=ResolutionStatus.UNRESOLVED, db_index=True)
     linked_purchase_order = models.ForeignKey('PurchaseOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='mrp_resolved_items')
     resolution_notes = models.TextField(blank=True, null=True)
@@ -2554,7 +2563,7 @@ class SalesOrder(models.Model):
                 sales_order=locked_so,
                 customer=locked_so.customer,
                 invoice_date=timezone.now().date(),
-                status='POSTED'
+                status='DRAFT'
             )
 
             for item in locked_so.items.all():
@@ -2578,7 +2587,7 @@ class SalesOrder(models.Model):
                 )
 
             invoice.recalculate_totals(save=True)
-            invoice._sync_finance_entry()
+            invoice.transition('POSTED', save=True)
 
             # Auto-deduct available customer credit notes in FIFO order
             from .services import apply_customer_credit_notes_to_invoice
@@ -2597,15 +2606,23 @@ class SalesOrder(models.Model):
 class SalesOrderItem(models.Model):
     sales_order = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='items')
     product = models.ForeignKey('Product', on_delete=models.PROTECT, limit_choices_to={'product_type__in': ['FINISHED', 'INTERMEDIATE']})  
-    quantity_ordered = models.DecimalField(max_digits=10, decimal_places=2)
+    quantity_ordered = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.01'))])
     unit_price = models.DecimalField(
-        max_digits=12,
+        max_digits=16,
         decimal_places=2,
         default=Decimal('0.00'),
         validators=[MinValueValidator(Decimal('0.00'))],
         help_text="Frozen transaction unit price at order creation. Does not mutate with catalog price updates."
     )
-    quantity_dispatched = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    quantity_dispatched = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0.0000'))
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity_ordered__gt=Decimal('0.0000')),
+                name='salesitem_qty_positive',
+            ),
+        ]
 
     @property
     def quantity(self):
@@ -2632,6 +2649,7 @@ class SalesOrderItem(models.Model):
         if (self.unit_price == Decimal('0.00') or self.unit_price is None) and self.product and self.product.selling_price is not None:
             self.unit_price = self.product.selling_price
 
+        self.full_clean()
         super().save(*args, **kwargs)
         if self.sales_order_id:
             self.sales_order.update_status(save=True)
@@ -2658,7 +2676,7 @@ class DispatchRecord(models.Model):
     customer = models.ForeignKey('Customer', on_delete=models.PROTECT, related_name='dispatch_records', null=True, blank=True, help_text="Customer receiving this dispatch (must match Sales Order customer).")
     sales_order_item = models.ForeignKey('SalesOrderItem', on_delete=models.PROTECT, related_name='dispatch_records', limit_choices_to={'sales_order__status__in': ['DRAFT', 'APPROVED', 'PARTIALLY_DISPATCHED']}, help_text="Only active, non-completed sales order items can be selected for dispatch.")
     product = models.ForeignKey('Product', on_delete=models.PROTECT, related_name='dispatches', limit_choices_to={'product_type': 'FINISHED'}, help_text="Only finished goods can be selected for dispatch.")  
-    quantity_dispatched = models.DecimalField(max_digits=10, decimal_places=2)
+    quantity_dispatched = models.DecimalField(max_digits=14, decimal_places=4)
     dispatch_date = models.DateField(default=timezone.now, db_index=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
     source_location = models.CharField(max_length=255, default='Main Warehouse', help_text="Warehouse location from which finished goods are dispatched.")
@@ -2783,7 +2801,7 @@ class DispatchRecord(models.Model):
                             dispatch=self,
                             customer=self.customer or so.customer,
                             invoice_date=timezone.now().date(),
-                            status='POSTED'
+                            status='DRAFT'
                         )
                         SalesInvoiceLine.objects.create(
                             invoice=invoice,
@@ -2797,7 +2815,7 @@ class DispatchRecord(models.Model):
                             total_price=self.quantity_dispatched * self.sales_order_item.unit_price
                         )
                         invoice.recalculate_totals(save=True)
-                        invoice._sync_finance_entry()
+                        invoice.transition('POSTED', save=True)
 
                         # Auto-deduct available customer credit notes in FIFO order
                         from .services import apply_customer_credit_notes_to_invoice
@@ -2884,6 +2902,14 @@ class SalesInvoice(models.Model):
         CANCELLED = 'CANCELLED', 'Cancelled'
 
     STATUS_CHOICES = Status.choices
+    ALLOWED_TRANSITIONS = {
+        'DRAFT': {'POSTED', 'CANCELLED'},
+        'POSTED': {'PARTIALLY_PAID', 'PAID', 'CREDITED', 'CANCELLED'},
+        'PARTIALLY_PAID': {'PAID', 'CREDITED'},
+        'PAID': {'CREDITED'},
+        'CREDITED': set(),
+        'CANCELLED': set(),
+    }
     invoice_id = models.AutoField(primary_key=True)
     invoice_number = models.CharField(max_length=255, unique=True, editable=False, blank=True, help_text="Unique identifier for the invoice. Auto-generated.")
     sales_order = models.ForeignKey(SalesOrder, on_delete=models.PROTECT, null=True, blank=True, related_name='invoices', help_text="Originating sales order.")
@@ -2891,10 +2917,79 @@ class SalesInvoice(models.Model):
     dispatch = models.ForeignKey('DispatchRecord', on_delete=models.PROTECT, null=True, blank=True, related_name='sales_invoices')
     invoice_date = models.DateField(default=timezone.now, db_index=True)
     due_date = models.DateField(null=True, blank=True, help_text="Payment due date.")
-    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), help_text="Net invoice amount before taxes.")
-    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'), help_text="Total tax assessed on this invoice.")
-    total_amount = models.DecimalField(max_digits=12, decimal_places=2, editable=False, default=Decimal('0.00'), help_text="Grand total (Subtotal + Tax).")
+    subtotal = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'), help_text="Net invoice amount before taxes.")
+    tax_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'), help_text="Total tax assessed on this invoice.")
+    total_amount = models.DecimalField(max_digits=16, decimal_places=2, editable=False, default=Decimal('0.00'), help_text="Grand total (Subtotal + Tax).")
     status = models.CharField(max_length=30, choices=Status.choices, default=Status.DRAFT, db_index=True)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._orig_status = self.status if self.pk else None
+        self._orig_subtotal = self.subtotal if self.pk else None
+        self._orig_tax_amount = self.tax_amount if self.pk else None
+        self._orig_total_amount = self.total_amount if self.pk else None
+
+    def _sync_orig_state(self):
+        self._orig_status = self.status
+        self._orig_subtotal = self.subtotal
+        self._orig_tax_amount = self.tax_amount
+        self._orig_total_amount = self.total_amount
+
+    def refresh_from_db(self, *args, **kwargs):
+        super().refresh_from_db(*args, **kwargs)
+        self._sync_orig_state()
+
+    def _validate_state_and_immutability(self):
+        if self.pk and not self._state.adding:
+            row = (
+                SalesInvoice.objects.filter(pk=self.pk)
+                .values('status', 'subtotal', 'tax_amount', 'total_amount')
+                .first()
+            )
+            if row:
+                orig_status = row['status']
+                orig_subtotal = row['subtotal']
+                orig_tax_amount = row['tax_amount']
+                orig_total_amount = row['total_amount']
+            else:
+                orig_status = self._orig_status
+                orig_subtotal = self._orig_subtotal
+                orig_tax_amount = self._orig_tax_amount
+                orig_total_amount = self._orig_total_amount
+
+            if orig_status is not None:
+                if self.status != orig_status:
+                    allowed = self.ALLOWED_TRANSITIONS.get(orig_status, set())
+                    if self.status not in allowed:
+                        raise ValidationError({
+                            'status': f"Invalid invoice status transition from '{orig_status}' to '{self.status}'."
+                        })
+                    if self.status == 'CANCELLED' and self.total_paid > Decimal('0.00'):
+                        raise ValidationError({
+                            'status': "Cannot cancel an invoice that has recorded payments. Issue a Credit Note instead."
+                        })
+
+                if orig_status != 'DRAFT':
+                    cur_subtotal = (
+                        Decimal(str(self.subtotal)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                        if self.subtotal is not None else None
+                    )
+                    cur_tax = (
+                        Decimal(str(self.tax_amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                        if self.tax_amount is not None else None
+                    )
+                    cur_total = (
+                        Decimal(str(self.total_amount)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                        if self.total_amount is not None else None
+                    )
+                    if (
+                        cur_subtotal != orig_subtotal
+                        or cur_tax != orig_tax_amount
+                        or cur_total != orig_total_amount
+                    ):
+                        raise ValidationError(
+                            "Cannot modify financial amounts on a non-DRAFT invoice. Issue a Credit Note instead."
+                        )
 
     def clean(self):  
         super().clean()     
@@ -2914,16 +3009,20 @@ class SalesInvoice(models.Model):
                 rounding=ROUND_HALF_UP
             )
         if self.dispatch and self.dispatch.dispatch_date and self.invoice_date and self.invoice_date < self.dispatch.dispatch_date:
-            raise ValidationError({'invoice_date': 'Invoice date cannot be earlier than the physical dispatch date.'}) 
+            raise ValidationError({'invoice_date': 'Invoice date cannot be earlier than the physical dispatch date.'})
+        self._validate_state_and_immutability()
 
     def save(self, *args, **kwargs):
-        # Auto-calculate total amount based on dispatch volume and selling price if dispatch present and no lines exist
-        if self.dispatch and self.dispatch.product and not self.pk:
-            price = self.dispatch.product.selling_price or Decimal('0.00')
-            if price == Decimal('0.00') and hasattr(self.dispatch.product, 'stock'):
-                inv = self.dispatch.product.stock.first()
-                if inv and inv.unit_cost:
-                    price = inv.unit_cost
+        # Auto-calculate total amount based on dispatch volume and selling price only on DRAFT creation (no factory cost fallback)
+        if self.dispatch and self.dispatch.product and not self.pk and self.status == 'DRAFT':
+            if (
+                self.dispatch.sales_order_item_id
+                and self.dispatch.sales_order_item
+                and self.dispatch.sales_order_item.unit_price
+            ):
+                price = self.dispatch.sales_order_item.unit_price
+            else:
+                price = self.dispatch.product.selling_price or Decimal('0.00')
             self.subtotal = (self.dispatch.quantity_dispatched or Decimal('0.00')) * price
             self.total_amount = self.subtotal
 
@@ -2946,13 +3045,68 @@ class SalesInvoice(models.Model):
         if not self.invoice_number:
             self.invoice_number = DocumentSequence.get_next_number('SALES_INVOICE', 'SINV')
 
-        self.full_clean()    
-        super().save(*args, **kwargs)
-        if self.pk:
-            self._sync_finance_entry()
+        self.full_clean()
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._sync_orig_state()
+            if self.pk:
+                self._sync_finance_entry()
+
+    def transition(self, new_status, save=True):
+        """Explicitly transition invoice status through the allowed state machine."""
+        if save and self.pk:
+            with transaction.atomic():
+                db_status = (
+                    SalesInvoice.objects.select_for_update()
+                    .filter(pk=self.pk)
+                    .values_list('status', flat=True)
+                    .first()
+                )
+                current = db_status if db_status is not None else (self._orig_status or self.status)
+                if new_status == current:
+                    self.status = current
+                    self._sync_orig_state()
+                    return self.status
+                allowed = self.ALLOWED_TRANSITIONS.get(current, set())
+                if new_status not in allowed:
+                    raise ValidationError({
+                        'status': f"Invalid invoice status transition from '{current}' to '{new_status}'."
+                    })
+                if new_status == 'CANCELLED' and self.total_paid > Decimal('0.00'):
+                    raise ValidationError({
+                        'status': "Cannot cancel an invoice that has recorded payments. Issue a Credit Note instead."
+                    })
+                self.status = new_status
+                SalesInvoice.objects.filter(pk=self.pk).update(status=new_status)
+                self._sync_orig_state()
+                self._sync_finance_entry()
+            return self.status
+
+        current = self._orig_status or self.status
+        if new_status == current:
+            return self.status
+        allowed = self.ALLOWED_TRANSITIONS.get(current, set())
+        if new_status not in allowed:
+            raise ValidationError({
+                'status': f"Invalid invoice status transition from '{current}' to '{new_status}'."
+            })
+        if new_status == 'CANCELLED' and self.total_paid > Decimal('0.00'):
+            raise ValidationError({
+                'status': "Cannot cancel an invoice that has recorded payments. Issue a Credit Note instead."
+            })
+        self.status = new_status
+        return self.status
 
     def _sync_finance_entry(self):
-        """Auto-posts/updates revenue entry in General Ledger (FinanceEntry) for posted invoices."""
+        """Auto-posts/updates revenue entry in General Ledger (FinanceEntry) for posted invoices,
+        and removes orphaned REVENUE/SALES entries when an unpaid invoice is cancelled."""
+        if self.status == 'CANCELLED':
+            FinanceEntry.objects.filter(
+                sales_invoice=self,
+                entry_type='REVENUE',
+                category='SALES',
+            ).delete()
+            return
         if self.status in ['POSTED', 'PAID', 'PARTIALLY_PAID'] and self.total_amount and self.total_amount > Decimal('0.00'):
             entry_date = self.invoice_date or timezone.now().date()
             FinanceEntry.objects.update_or_create(
@@ -2992,16 +3146,27 @@ class SalesInvoice(models.Model):
         elif paid > Decimal('0.00'):
             new_status = 'PARTIALLY_PAID'
         else:
-            new_status = 'DRAFT' if self.status in ['DRAFT', 'POSTED'] else self.status
+            new_status = self.status
 
         if self.status != new_status:
-            self.status = new_status
-            if save and self.pk:
-                SalesInvoice.objects.filter(pk=self.pk).update(status=new_status)
-        return new_status
+            self.transition(new_status, save=save)
+        return self.status
 
     def recalculate_totals(self, save=True):
         """Recalculates subtotal, tax_amount, and total_amount based on child SalesInvoiceLine items."""
+        current_status = self.status
+        if self.pk:
+            db_status = (
+                SalesInvoice.objects.filter(pk=self.pk)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if db_status is not None:
+                current_status = db_status
+        if current_status != 'DRAFT':
+            raise ValidationError(
+                "Cannot recalculate totals on a non-DRAFT invoice. Issue a Credit Note instead."
+            )
         lines = list(self.lines.all())
         if lines:
             self.subtotal = sum(Decimal(str(l.subtotal or '0.00')) for l in lines).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -3013,6 +3178,7 @@ class SalesInvoice(models.Model):
                 tax_amount=self.tax_amount,
                 total_amount=self.total_amount
             )
+            self._sync_orig_state()
             self._sync_finance_entry()
 
     def __str__(self):
@@ -3022,14 +3188,41 @@ class SalesInvoiceLine(models.Model):
     invoice = models.ForeignKey(SalesInvoice, on_delete=models.CASCADE, related_name='lines')
     sales_order_item = models.ForeignKey(SalesOrderItem, on_delete=models.SET_NULL, null=True, blank=True, related_name='invoice_lines')
     product = models.ForeignKey('Product', on_delete=models.PROTECT)
-    quantity = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
-    unit_price = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))])
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.01'))])
+    unit_price = models.DecimalField(max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))])
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'), help_text="Tax percentage (e.g. 16.00 for 16% VAT).")
-    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    total_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    tax_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    subtotal = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    total_price = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity__gt=Decimal('0.0000')),
+                name='salesinvline_qty_positive',
+            ),
+        ]
+
+    def _assert_invoice_draft(self):
+        if self.invoice_id:
+            inv_status = (
+                SalesInvoice.objects.filter(pk=self.invoice_id)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if inv_status is None and self.invoice:
+                inv_status = self.invoice.status
+            if inv_status and inv_status != 'DRAFT':
+                raise ValidationError(
+                    "Cannot modify lines on a non-DRAFT invoice. Issue a Credit Note instead."
+                )
+
+    def clean(self):
+        super().clean()
+        self._assert_invoice_draft()
 
     def save(self, *args, **kwargs):
+        self._assert_invoice_draft()
         qty = Decimal(str(self.quantity or '0.00'))
         price = Decimal(str(self.unit_price or '0.00'))
         rate = Decimal(str(self.tax_rate or '0.00'))
@@ -3042,6 +3235,14 @@ class SalesInvoiceLine(models.Model):
         super().save(*args, **kwargs)
         if self.invoice_id:
             self.invoice.recalculate_totals(save=True)
+
+    def delete(self, *args, **kwargs):
+        self._assert_invoice_draft()
+        inv = self.invoice
+        result = super().delete(*args, **kwargs)
+        if inv and inv.pk:
+            inv.recalculate_totals(save=True)
+        return result
 
     def __str__(self):
         return f"Invoice Line: {self.product.name} ({self.quantity} @ ${self.unit_price})"
@@ -3059,10 +3260,10 @@ class CreditNote(models.Model):
     customer = models.ForeignKey('Customer', on_delete=models.PROTECT, related_name='credit_notes', null=True, blank=True)
     issue_date = models.DateField(default=timezone.now, db_index=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT, db_index=True)
-    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    applied_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    subtotal = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    tax_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    total_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    applied_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
     reason = models.CharField(max_length=255, blank=True, default='')
 
     @property
@@ -3080,24 +3281,32 @@ class CreditNote(models.Model):
         if self.applied_amount is None:
             self.applied_amount = Decimal('0.00')
         self.full_clean()
-        super().save(*args, **kwargs)
-        if self.pk:
-            self._sync_finance_entry()
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            if self.pk:
+                self._sync_finance_entry()
 
     def _sync_finance_entry(self):
-        """Auto-posts/updates refund expense entry in General Ledger (FinanceEntry) for posted credit notes."""
+        """Auto-posts/updates ledger entry in General Ledger (FinanceEntry) for posted credit notes."""
         if self.status in ['POSTED', 'REFUNDED'] and self.total_amount and self.total_amount > Decimal('0.00'):
             entry_date = self.issue_date or timezone.now().date()
             if self.invoice_id:
-                FinanceEntry.objects.update_or_create(
-                    sales_invoice=self.invoice,
-                    category='CUSTOMER_REFUND',
-                    entry_type='EXPENSE',
-                    defaults={
-                        'amount': self.total_amount,
-                        'entry_date': entry_date
-                    }
-                )
+                entry_type = 'EXPENSE'
+                category = 'CUSTOMER_REFUND'
+            else:
+                entry_type = 'RECEIPT'
+                category = 'CUSTOMER_CREDIT_LIABILITY'
+            FinanceEntry.objects.update_or_create(
+                credit_note=self,
+                defaults={
+                    'sales_invoice': self.invoice,
+                    'entry_type': entry_type,
+                    'category': category,
+                    'amount': self.total_amount,
+                    'entry_date': entry_date,
+                    'reference_document': self.credit_note_number,
+                },
+            )
 
     def recalculate_totals(self, save=True):
         lines = list(self.lines.all())
@@ -3123,12 +3332,20 @@ class CreditNote(models.Model):
 class CreditNoteLine(models.Model):
     credit_note = models.ForeignKey(CreditNote, on_delete=models.CASCADE, related_name='lines')
     product = models.ForeignKey('Product', on_delete=models.PROTECT)
-    quantity = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
-    unit_price = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))])
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.01'))])
+    unit_price = models.DecimalField(max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))])
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'), help_text="Tax percentage.")
-    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
-    total_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    tax_amount = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    subtotal = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+    total_price = models.DecimalField(max_digits=16, decimal_places=2, default=Decimal('0.00'))
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity__gt=Decimal('0.0000')),
+                name='cnline_qty_positive',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         qty = Decimal(str(self.quantity or '0.00'))
@@ -3149,13 +3366,28 @@ class CreditNoteLine(models.Model):
 
 class SalesInvoicePayments(models.Model):
     invoice = models.ForeignKey('SalesInvoice', on_delete=models.CASCADE, related_name='sales_payments')
-    amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    amount = models.DecimalField(max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
     payment_method = models.CharField(max_length=50, choices=[('CASH', 'Cash'), ('CARD', 'Card Transfer'), ('TRANSFER', 'Bank Transfer')])
     reference_number = models.CharField(max_length=100, blank=True)
     paid_at = models.DateTimeField(auto_now_add=True)
 
+    def _assert_invoice_payable(self):
+        if self.invoice_id:
+            inv_status = (
+                SalesInvoice.objects.filter(pk=self.invoice_id)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if inv_status is None and self.invoice:
+                inv_status = self.invoice.status
+            if inv_status in ('DRAFT', 'CANCELLED'):
+                raise ValidationError({
+                    'invoice': "Cannot record payment against a DRAFT or CANCELLED invoice. Post the invoice first."
+                })
+
     def clean(self):
         super().clean()
+        self._assert_invoice_payable()
         method = (self.payment_method or '').upper()
         ref_num = (self.reference_number or '').strip()
         requires_reference = ['CARD', 'BANK']
@@ -3166,19 +3398,24 @@ class SalesInvoicePayments(models.Model):
             })
 
     def save(self, *args, **kwargs):
+        self._assert_invoice_payable()
         self.full_clean()
         with transaction.atomic():
             super().save(*args, **kwargs)
-            if self.invoice:
+            if self.invoice_id:
+                self.invoice.refresh_from_db()
                 self.invoice.update_payment_status(save=True)
-                # Auto-post payment finance entry
                 payment_date = self.paid_at.date() if (self.paid_at and hasattr(self.paid_at, 'date')) else timezone.now().date()
-                FinanceEntry.objects.create(
-                    sales_invoice=self.invoice,
-                    entry_type='REVENUE',
-                    category='SALES',
-                    amount=self.amount,
-                    entry_date=payment_date
+                FinanceEntry.objects.update_or_create(
+                    payment=self,
+                    defaults={
+                        'sales_invoice': self.invoice,
+                        'entry_type': 'RECEIPT',
+                        'category': 'ACCOUNTS_RECEIVABLE',
+                        'amount': self.amount,
+                        'entry_date': payment_date,
+                        'reference_document': self.reference_number or self.invoice.invoice_number,
+                    },
                 )
 
     def delete(self, *args, **kwargs):
@@ -3198,7 +3435,7 @@ class PurchaseInvoice(models.Model):
     supplier = models.ForeignKey('Supplier', on_delete=models.PROTECT, related_name='purchase_invoices')
     procurement_order = models.ForeignKey('ProcurementOrder', on_delete=models.PROTECT, blank=True, null=True, related_name='purchase_invoices')
     invoice_date = models.DateField(default=timezone.now, db_index=True)
-    total_amount = models.DecimalField(max_digits=10, decimal_places=2, editable=False, default=Decimal('0.00'))
+    total_amount = models.DecimalField(max_digits=16, decimal_places=2, editable=False, default=Decimal('0.00'))
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.UNPAID, db_index=True)
     paid_date = models.DateField(null=True, blank=True, editable=False, help_text="Date when this invoice was fully settled.")
@@ -3289,7 +3526,7 @@ class PurchasePayment(models.Model):
 
     payment_id = models.AutoField(primary_key=True)
     purchase_invoice = models.ForeignKey(PurchaseInvoice, on_delete=models.CASCADE, related_name='payments')
-    amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
+    amount = models.DecimalField(max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal('0.01'))])
     payment_method = models.CharField(max_length=20, choices=PAYMENT_METHOD_CHOICES, default='TRANSFER')
     paid_at = models.DateTimeField(default=timezone.now)
     reference_number = models.CharField(max_length=100, blank=True, null=True, default='')
@@ -3334,7 +3571,7 @@ class Return(models.Model):
     return_id = models.AutoField(primary_key=True)
     dispatch = models.ForeignKey('DispatchRecord', on_delete=models.CASCADE)
     customer = models.ForeignKey('Customer', on_delete=models.CASCADE) 
-    quantity_returned = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))], help_text="Quantity returned must be a positive amount greater than zero.")
+    quantity_returned = models.DecimalField(max_digits=14, decimal_places=4, validators=[MinValueValidator(Decimal('0.0000'))], help_text="Quantity returned must be a positive amount greater than zero.")
     reason_for_return = models.TextField(max_length=255, default='No reason provided')
     
     quality_control_status = models.CharField(max_length=255, choices=QualityControlStatus.choices, default=QualityControlStatus.PENDING)
@@ -3436,6 +3673,7 @@ class FinanceEntry(models.Model):
     ENTRY_TYPE_CHOICES = [
         ('REVENUE', 'Revenue'),
         ('EXPENSE', 'Expense'),
+        ('RECEIPT', 'Receipt'),
     ]
     ENTRY_CATEGORY_CHOICES = [
         ('SALES', 'Sales'),
@@ -3444,6 +3682,8 @@ class FinanceEntry(models.Model):
         ('PROCUREMENT', 'material Procurement'),
         ('CUSTOMER_REFUND', 'Customer refund'),
         ('LOSS', 'Inventory Loss'),
+        ('ACCOUNTS_RECEIVABLE', 'Accounts Receivable'),
+        ('CUSTOMER_CREDIT_LIABILITY', 'Customer Credit Liability'),
     ]
     entry_code = models.CharField(
         max_length=64,
@@ -3454,12 +3694,14 @@ class FinanceEntry(models.Model):
         blank=True,
         help_text="Unique sequential financial voucher number (e.g. FE-YYYYMM-XXXX)."
     )
-    entry_type = models.CharField(max_length=10, choices=ENTRY_TYPE_CHOICES, default='EXPENSE', db_index=True)
-    category = models.CharField(max_length=20, choices=ENTRY_CATEGORY_CHOICES, default='SALES', db_index=True)
+    entry_type = models.CharField(max_length=16, choices=ENTRY_TYPE_CHOICES, default='EXPENSE', db_index=True)
+    category = models.CharField(max_length=32, choices=ENTRY_CATEGORY_CHOICES, default='SALES', db_index=True)
     procurement_order = models.ForeignKey('ProcurementOrder', on_delete=models.PROTECT, null=True, blank=True, related_name='financial_entries')
     sales_invoice = models.ForeignKey('SalesInvoice', on_delete=models.PROTECT, null=True, blank=True, related_name='financial_entries')
+    credit_note = models.ForeignKey('CreditNote', on_delete=models.PROTECT, null=True, blank=True, related_name='financial_entries')
+    payment = models.ForeignKey('SalesInvoicePayments', on_delete=models.PROTECT, null=True, blank=True, related_name='financial_entries')
     material_variance = models.ForeignKey('MaterialVarianceRecord', on_delete=models.PROTECT, null=True, blank=True, related_name='financial_entries')
-    amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))], help_text="Amount must be a positive amount greater than zero.")
+    amount = models.DecimalField(max_digits=16, decimal_places=2, validators=[MinValueValidator(Decimal('0.00'))], help_text="Amount must be a positive amount greater than zero.")
     entry_date = models.DateField(db_index=True)
     timestamp = models.DateTimeField(default=timezone.now, db_index=True, help_text="Timestamp of ledger entry.")
     reference_document = models.CharField(max_length=128, blank=True, null=True, help_text="Reference document code (e.g. SINV-..., PO-...).")
@@ -3467,11 +3709,19 @@ class FinanceEntry(models.Model):
     logged_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='finance_entries')
 
     def clean(self):
-        # 1. Prevent negative entries from skewing totals
-        if self.entry_type == 'REVENUE' and self.category in ['PROCUREMENT', 'LOSS', 'LABOR', 'OVERHEAD']:
+        if self.entry_type == 'REVENUE' and self.category in {
+            'PROCUREMENT', 'LOSS', 'LABOR', 'OVERHEAD',
+            'ACCOUNTS_RECEIVABLE', 'CUSTOMER_CREDIT_LIABILITY', 'CUSTOMER_REFUND',
+        }:
             raise ValidationError(f"A Revenue entry cannot be categorized under {self.get_category_display()}.")
-        if self.entry_type == 'EXPENSE' and self.category == 'SALES':
-            raise ValidationError("An Expense entry cannot be categorized under Sales Revenue.")
+        if self.entry_type == 'RECEIPT' and self.category not in {
+            'ACCOUNTS_RECEIVABLE', 'CUSTOMER_CREDIT_LIABILITY',
+        }:
+            raise ValidationError(f"A Receipt entry cannot be categorized under {self.get_category_display()}.")
+        if self.entry_type == 'EXPENSE' and self.category in {
+            'SALES', 'ACCOUNTS_RECEIVABLE', 'CUSTOMER_CREDIT_LIABILITY',
+        }:
+            raise ValidationError(f"An Expense entry cannot be categorized under {self.get_category_display()}.")
         if self.material_variance and (self.entry_type != 'EXPENSE' and self.category != 'LOSS'):
             raise ValidationError("Entries tied to a Material Variance Record must be set as an Expense under the Loss category.")
 
@@ -3484,7 +3734,11 @@ class FinanceEntry(models.Model):
 
         # Auto-resolve reference_document if missing
         if not self.reference_document:
-            if self.sales_invoice and self.sales_invoice.invoice_number:
+            if self.credit_note and self.credit_note.credit_note_number:
+                self.reference_document = self.credit_note.credit_note_number
+            elif self.payment and self.payment.reference_number:
+                self.reference_document = self.payment.reference_number
+            elif self.sales_invoice and self.sales_invoice.invoice_number:
                 self.reference_document = self.sales_invoice.invoice_number
             elif self.procurement_order:
                 self.reference_document = f"PO #{self.procurement_order.procurement_order_id}"

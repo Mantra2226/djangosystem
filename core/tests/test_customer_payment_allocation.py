@@ -195,12 +195,12 @@ class CustomerPaymentAllocationTests(APITestCase):
         self.assertEqual(self.inv3.total_paid, Decimal('50000.00'))
         self.assertEqual(self.inv3.remaining_balance, Decimal('30000.00'))
 
-        # Verify Finance Entries for the payments
-        fe1 = FinanceEntry.objects.filter(sales_invoice=self.inv1, amount=Decimal('20000.00'), category='SALES').first()
+        # Verify Finance Entries for the payments (RECEIPT / ACCOUNTS_RECEIVABLE)
+        fe1 = FinanceEntry.objects.filter(sales_invoice=self.inv1, amount=Decimal('20000.00'), entry_type='RECEIPT', category='ACCOUNTS_RECEIVABLE').first()
         self.assertIsNotNone(fe1)
-        fe2 = FinanceEntry.objects.filter(sales_invoice=self.inv2, amount=Decimal('30000.00'), category='SALES').first()
+        fe2 = FinanceEntry.objects.filter(sales_invoice=self.inv2, amount=Decimal('30000.00'), entry_type='RECEIPT', category='ACCOUNTS_RECEIVABLE').first()
         self.assertIsNotNone(fe2)
-        fe3 = FinanceEntry.objects.filter(sales_invoice=self.inv3, amount=Decimal('50000.00'), category='SALES').first()
+        fe3 = FinanceEntry.objects.filter(sales_invoice=self.inv3, amount=Decimal('50000.00'), entry_type='RECEIPT', category='ACCOUNTS_RECEIVABLE').first()
         self.assertIsNotNone(fe3)
 
     # -------------------------------------------------------------------------

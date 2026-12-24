@@ -55,7 +55,7 @@ class CreditNoteAutoGenerationTests(TestCase):
         inv1 = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=inv1,
@@ -64,6 +64,7 @@ class CreditNoteAutoGenerationTests(TestCase):
             unit_price=Decimal("1000.00")
         )
         inv1.recalculate_totals(save=True)
+        inv1.transition('POSTED')
 
         # Deposit $35,000 ($20,000 for invoice + $15,000 surplus)
         result = execute_customer_bulk_allocation(
@@ -172,7 +173,7 @@ class CreditNoteAutoGenerationTests(TestCase):
         inv = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date(),
-            status='POSTED'
+            status='DRAFT'
         )
         SalesInvoiceLine.objects.create(
             invoice=inv,
@@ -181,6 +182,7 @@ class CreditNoteAutoGenerationTests(TestCase):
             unit_price=Decimal("1000.00")
         )
         inv.recalculate_totals(save=True)
+        inv.transition('POSTED')
         self.assertEqual(inv.remaining_balance, Decimal("1000.00"))
 
         # 2. Stock inventory and dispatch 3 units

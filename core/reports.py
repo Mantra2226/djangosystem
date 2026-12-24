@@ -42,7 +42,7 @@ def get_profit_and_loss_summary(start_date=None, end_date=None):
 
     # 1. Total Revenue
     sales_revenue = inv_qs.aggregate(total=Sum('total_amount'))['total'] or Decimal('0.00')
-    other_revenue = fin_qs.filter(entry_type='INCOME').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    other_revenue = fin_qs.filter(entry_type='REVENUE').exclude(category='SALES').aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
     total_revenue = sales_revenue + other_revenue
 
     # 2. Cost of Goods Sold (COGS)

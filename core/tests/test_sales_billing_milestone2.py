@@ -219,7 +219,8 @@ class SalesBillingMilestone2Tests(TestCase):
 
     def test_finance_entry_auto_posted_on_payment(self):
         """
-        Logging a SalesInvoicePayment creates a corresponding REVENUE / SALES FinanceEntry.
+        Logging a SalesInvoicePayment creates a corresponding RECEIPT / ACCOUNTS_RECEIVABLE FinanceEntry
+        without double-counting REVENUE / SALES.
         """
         invoice = SalesInvoice.objects.create(
             customer=self.customer,
@@ -234,14 +235,24 @@ class SalesBillingMilestone2Tests(TestCase):
             payment_method="CASH"
         )
 
-        # Verify finance entry for payment exists
+        # Verify finance entry for payment exists as RECEIPT / ACCOUNTS_RECEIVABLE
         payment_fe = FinanceEntry.objects.filter(
+            payment=payment,
             sales_invoice=invoice,
             amount=Decimal("200.00"),
-            entry_type='REVENUE'
+            entry_type='RECEIPT'
         ).first()
         self.assertIsNotNone(payment_fe)
-        self.assertEqual(payment_fe.category, 'SALES')
+        self.assertEqual(payment_fe.category, 'ACCOUNTS_RECEIVABLE')
+
+        # Verify total REVENUE / SALES remains 500.00 (single invoice posting)
+        revenue_entries = FinanceEntry.objects.filter(
+            sales_invoice=invoice,
+            entry_type='REVENUE',
+            category='SALES'
+        )
+        self.assertEqual(revenue_entries.count(), 1)
+        self.assertEqual(revenue_entries.first().amount, Decimal("500.00"))
 
     def test_finance_entry_auto_posted_on_credit_note(self):
         """

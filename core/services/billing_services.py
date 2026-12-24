@@ -131,22 +131,20 @@ def execute_customer_bulk_allocation(customer, total_received, payment_method='B
             if remaining_funds <= Decimal('0.00'):
                 break
 
-    unallocated_amount = max(Decimal('0.00'), total_received - total_allocated)
+        unallocated_amount = max(Decimal('0.00'), total_received - total_allocated)
 
-    # Event 1: Auto-generate CreditNote if there is an unallocated surplus credit balance
-    if unallocated_amount > Decimal('0.00'):
-        from core.models import CreditNote
-        latest_inv = open_invoices.last() if open_invoices.exists() else None
-        surplus_cn = CreditNote.objects.create(
-            customer=customer,
-            invoice=latest_inv,
-            issue_date=payment_date or timezone.now().date(),
-            status='POSTED',
-            subtotal=unallocated_amount,
-            total_amount=unallocated_amount,
-            reason=f"Surplus credit balance from bulk deposit ({payment_method} ref: {reference or 'N/A'})"
-        )
-        surplus_cn._sync_finance_entry()
+        # Event 1: Auto-generate CreditNote if there is an unallocated surplus credit balance
+        if unallocated_amount > Decimal('0.00'):
+            from core.models import CreditNote
+            CreditNote.objects.create(
+                customer=customer,
+                invoice=None,
+                issue_date=payment_date or timezone.now().date(),
+                status='POSTED',
+                subtotal=unallocated_amount,
+                total_amount=unallocated_amount,
+                reason=f"Surplus credit balance from bulk deposit ({payment_method} ref: {reference or 'N/A'})"
+            )
 
     return {
         'customer_id': customer.customer_id,

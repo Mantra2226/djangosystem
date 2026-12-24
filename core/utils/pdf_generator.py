@@ -534,13 +534,18 @@ def generate_finance_entry_pdf(finance_entry) -> io.BytesIO:
         leading=13,
         textColor=colors.HexColor('#0F172A')
     )
+    amount_color = (
+        colors.HexColor('#047857') if finance_entry.entry_type == 'REVENUE'
+        else colors.HexColor('#0284c7') if finance_entry.entry_type == 'RECEIPT'
+        else colors.HexColor('#B91C1C')
+    )
     amount_style = ParagraphStyle(
         'AmountValue',
         parent=styles['Normal'],
         fontSize=12,
         leading=15,
         fontName='Helvetica-Bold',
-        textColor=colors.HexColor('#047857') if finance_entry.entry_type == 'REVENUE' else colors.HexColor('#B91C1C')
+        textColor=amount_color
     )
     sign_title_style = ParagraphStyle(
         'SignTitle',

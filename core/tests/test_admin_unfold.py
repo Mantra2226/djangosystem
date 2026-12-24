@@ -199,7 +199,7 @@ class UnfoldAdminIntegrationTests(TestCase):
             subtotal=Decimal("15000.00"),
             tax_amount=Decimal("2400.00"),
             total_amount=Decimal("17400.00"),
-            status="POSTED"
+            status="DRAFT"
         )
         SalesInvoiceLine.objects.create(
             invoice=invoice,
@@ -210,6 +210,7 @@ class UnfoldAdminIntegrationTests(TestCase):
             tax_amount=Decimal("2400.00"),
             total_price=Decimal("17400.00")
         )
+        invoice.transition('POSTED')
 
         admin_instance = site._registry[SalesInvoice]
         request = self.factory.get(f'/admin/core/salesinvoice/{invoice.pk}/download-pdf/')

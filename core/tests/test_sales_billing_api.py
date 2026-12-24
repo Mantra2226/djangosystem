@@ -190,7 +190,7 @@ class SalesBillingAPITests(APITestCase):
         invoice = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date(),
-            status='POSTED',
+            status='DRAFT',
             subtotal=Decimal('250.00'),
             tax_amount=Decimal('0.00'),
             total_amount=Decimal('250.00')
@@ -205,6 +205,7 @@ class SalesBillingAPITests(APITestCase):
             subtotal=Decimal('250.00'),
             total_price=Decimal('250.00')
         )
+        invoice.transition('POSTED')
 
         # List endpoint
         list_resp = self.client.get('/api/sales/invoices/')
@@ -251,10 +252,12 @@ class SalesBillingAPITests(APITestCase):
         self.assertEqual(invoice.total_paid, Decimal('250.00'))
         self.assertEqual(invoice.remaining_balance, Decimal('0.00'))
 
-        # Verify Finance Entry created
-        fe = FinanceEntry.objects.filter(sales_invoice=invoice, amount=Decimal('250.00'), entry_type='REVENUE').first()
-        self.assertIsNotNone(fe)
-        self.assertEqual(fe.category, 'SALES')
+        # Verify single REVENUE / SALES entry and single RECEIPT / ACCOUNTS_RECEIVABLE entry
+        rev_entries = FinanceEntry.objects.filter(sales_invoice=invoice, amount=Decimal('250.00'), entry_type='REVENUE', category='SALES')
+        self.assertEqual(rev_entries.count(), 1)
+        receipt_fe = FinanceEntry.objects.filter(sales_invoice=invoice, amount=Decimal('250.00'), entry_type='RECEIPT').first()
+        self.assertIsNotNone(receipt_fe)
+        self.assertEqual(receipt_fe.category, 'ACCOUNTS_RECEIVABLE')
 
     # -------------------------------------------------------------------------
     # TEST 6: Record partial payment updates status to PARTIALLY_PAID
@@ -299,7 +302,7 @@ class SalesBillingAPITests(APITestCase):
         invoice = SalesInvoice.objects.create(
             customer=self.customer,
             invoice_date=timezone.now().date(),
-            status='POSTED',
+            status='DRAFT',
             subtotal=Decimal('250.00'),
             tax_amount=Decimal('0.00'),
             total_amount=Decimal('250.00')
@@ -314,6 +317,7 @@ class SalesBillingAPITests(APITestCase):
             subtotal=Decimal('250.00'),
             total_price=Decimal('250.00')
         )
+        invoice.transition('POSTED')
 
         response = self.client.get(f'/api/sales/invoices/{invoice.pk}/pdf/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
